@@ -14,7 +14,7 @@ const CATEGORY_TITLES = ['Personaggi', 'Armi', 'Stanze'], CATEGORY_SINGULAR = ['
 
 const dealCounts = (n, cards) => Array.from({length: n}, (_, i) => Math.floor(cards / n) + (i < cards % n ? 1 : 0));
 const defaults = () => ({
-  players: Array.from({length: 6}, (_, i) => 'Giocatore ' + (i + 1)), pieces: [0, 1, 2, 3, 4, 5], me: 0,
+  players: CLASSIC_DECK.suspects.slice(), pieces: [0, 1, 2, 3, 4, 5], me: 0,
   counts: dealCounts(6, 18), own: [], turns: [], rooms: [], behavior: false, weights: [1, .9, .8, .02], deck: clone(CLASSIC_DECK),
 });
 // Older saves have `labels` (21 fixed cards) and no pieces.
@@ -26,7 +26,18 @@ function migrate(g) {
   }
   delete g.labels;
   if (!Array.isArray(g.pieces) || g.pieces.length !== g.players.length) g.pieces = g.players.map(p => g.deck.suspects.indexOf(p));
+  // Every player is a character of the game: give a free character to anyone without one.
+  const pieces = [];
+  g.pieces.forEach(k => pieces.push(k >= 0 && k < g.deck.suspects.length && !pieces.includes(k) ? k : -1));
+  for (let i = 0; i < pieces.length; i++) if (pieces[i] < 0) pieces[i] = freeSlot(g.deck.suspects, pieces);
+  g.pieces = pieces;
+  g.players = g.pieces.map(k => g.deck.suspects[k]);
   return g;
+}
+// First character slot not used by a player.
+function freeSlot(suspects, pieces) {
+  for (let k = 0; k < suspects.length; k++) if (!pieces.includes(k)) return k;
+  return -1;
 }
 
 let game = defaults(), result = null, tab = 'dashboard', edit = -1, revision = 0, worker = null, setupDraft = null, recordDraft = null, storageOK = true;
@@ -40,8 +51,8 @@ const cardList = cs => cs.map(label).join(' · ');
 // "Marco (Scarlett)"; just "Scarlett" when the player is named after the piece.
 function playerName(p, g = game) {
   if (p < 0) return 'Nessuno';
-  const name = g.players[p], piece = g.pieces?.[p] ?? -1, pieceName = piece >= 0 ? g.deck.suspects[piece] : '';
-  return pieceName && pieceName !== name ? name + ' (' + pieceName + ')' : name;
+  const piece = g.pieces?.[p] ?? -1;
+  return piece >= 0 ? g.deck.suspects[piece] : g.players[p];
 }
 const pl = p => esc(playerName(p));
 function opts(items, selected) { return items.map(([i, s]) => `<option value="${i}" ${String(i) === String(selected) ? 'selected' : ''}>${esc(s)}</option>`).join(''); }
@@ -247,8 +258,10 @@ function defaultName(s, cat) {
 function renderSetup() {
   const s = setupDraft || newDraft(); setupDraft = s;
   const info = deckInfo(s), N = s.players.length, toDeal = info.total - 3, dealt = s.counts.reduce((a, b) => a + b, 0);
-  const pieceOpts = sel => opts([[-1, '—'], ...s.deck.suspects.map((n, i) => [i, n])], sel);
-  const usedPieces = s.pieces.filter(x => x >= 0), dupPieces = usedPieces.length !== new Set(usedPieces).size;
+  const catalog = [...new Set([...SUSPECT_CATALOG, ...s.deck.suspects])];
+  // Options from the catalog; names taken elsewhere are disabled.
+  const catalogOpts = (selected, taken) => catalog.map(n => `<option value="${esc(n)}" ${n === selected ? 'selected' : ''} ${n !== selected && taken.includes(n) ? 'disabled' : ''}>${esc(n)}</option>`).join('');
+  const playerNames = s.pieces.map(k => s.deck.suspects[k]);
   const listEditor = (cat, key, [min, max]) => `<fieldset><legend>${CATEGORY_TITLES[cat]} (${s.deck[key].length})</legend>
     ${s.deck[key].map((n, i) => `<div class="row editrow"><input data-deck="${key}" data-i="${i}" value="${esc(n)}" aria-label="${CATEGORY_SINGULAR[cat]} ${i + 1}"><button type="button" class="icon" data-del="${cat}" data-i="${i}" ${s.deck[key].length <= min ? 'disabled' : ''} aria-label="Rimuovi ${esc(n)}">×</button></div>`).join('')}
     <button type="button" data-add="${cat}" ${s.deck[key].length >= max ? 'disabled' : ''}>＋ Aggiungi</button><p class="muted tiny">Da ${min} a ${max}.</p></fieldset>`;
@@ -256,22 +269,21 @@ function renderSetup() {
   $('setup').innerHTML = `
   <div class="panel"><h2>Giocatori</h2>
     <label>Numero giocatori</label><select id="np">${opts([3, 4, 5, 6].map(n => [n, n]), N)}</select>
-    <p class="muted tiny">In ordine di gioco: dopo ciascuno risponde quello sotto. Usa ↑ ↓ per correggere l'ordine; i turni già registrati vengono riassegnati.</p>
+    <p class="muted tiny">Ogni giocatore è la sua pedina. In ordine di gioco: dopo ciascuno risponde quello sotto. Usa ↑ ↓ per correggere l'ordine; i turni già registrati vengono riassegnati.</p>
     ${s.players.map((p, i) => `<div class="prow">
       <span class="seat">${i + 1}</span>
-      <div><label>Nome</label><input data-name="${i}" value="${esc(p)}"></div>
-      <div><label>Pedina</label><select data-piece="${i}">${pieceOpts(s.pieces[i])}</select></div>
+      <div><label>Pedina</label><select data-piece="${i}">${catalogOpts(playerNames[i], playerNames)}</select></div>
       <div><label>Carte</label><input type="number" min="0" max="${toDeal}" data-count="${i}" value="${s.counts[i]}"></div>
-      <div class="moves"><button type="button" class="icon" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Sposta su ${esc(p)}">↑</button><button type="button" class="icon" data-down="${i}" ${i === N - 1 ? 'disabled' : ''} aria-label="Sposta giù ${esc(p)}">↓</button></div>
+      <div class="moves"><button type="button" class="icon" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Sposta su ${esc(playerNames[i])}">↑</button><button type="button" class="icon" data-down="${i}" ${i === N - 1 ? 'disabled' : ''} aria-label="Sposta giù ${esc(playerNames[i])}">↓</button></div>
     </div>`).join('')}
-    ${dupPieces ? '<p class="error tiny">Due giocatori hanno la stessa pedina.</p>' : ''}
     <p class="tiny ${dealt === toDeal ? 'muted' : 'error'}">Carte distribuite: ${dealt}/${toDeal}${dealt === toDeal ? '' : ' · <button type="button" id="autoDeal">Distribuisci automaticamente</button>'}</p>
     <label>Tu sei</label><select id="me">${opts(s.players.map((_, i) => [i, playerName(i, s)]), s.me)}</select>
   </div>
   <div class="panel"><h2>Carte della partita</h2>
-    <fieldset><legend>Personaggi (sempre ${SUSPECTS})</legend><p class="muted tiny">Scegli dal catalogo o scrivi un nome.</p>
-      <datalist id="suspectCatalog">${SUSPECT_CATALOG.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
-      <div class="grid">${s.deck.suspects.map((n, i) => `<input list="suspectCatalog" data-deck="suspects" data-i="${i}" value="${esc(n)}" aria-label="Personaggio ${i + 1}">`).join('')}</div>
+    <fieldset><legend>Personaggi (sempre ${SUSPECTS})</legend><p class="muted tiny">Le pedine dei giocatori sono già in gioco${N < SUSPECTS ? '; scegli gli altri ' + (SUSPECTS - N) + ' personaggi' : ''}.</p>
+      <div class="grid">${s.deck.suspects.map((n, k) => { const player = s.pieces.indexOf(k);
+        return player >= 0 ? `<div class="stat"><b class="tiny">${esc(n)}</b><small>Giocatore ${player + 1}</small></div>`
+          : `<select data-suspect="${k}" aria-label="Personaggio ${k + 1}">${catalogOpts(n, s.deck.suspects)}</select>`; }).join('')}</div>
     </fieldset>
     ${listEditor(1, 'weapons', LIMITS.weapons)}
     ${listEditor(2, 'rooms', LIMITS.rooms)}
@@ -292,15 +304,21 @@ function renderSetup() {
   };
   $('np').onchange = () => {
     const n = +$('np').value;
-    s.players = Array.from({length: n}, (_, i) => s.players[i] ?? 'Giocatore ' + (i + 1));
-    s.pieces = Array.from({length: n}, (_, i) => s.pieces[i] ?? (s.pieces.includes(i) ? -1 : i));
+    s.pieces = s.pieces.slice(0, n);
+    while (s.pieces.length < n) s.pieces.push(freeSlot(s.deck.suspects, s.pieces));
+    s.players = s.pieces.map(k => s.deck.suspects[k]);
     s.orig = Array.from({length: n}, (_, i) => s.orig[i] ?? -1);
     s.counts = dealCounts(n, toDeal); s.me = Math.min(s.me, n - 1); s.own = [];
     rerender();
   };
-  root.querySelectorAll('[data-name]').forEach(e => e.oninput = () => { s.players[+e.dataset.name] = e.value; $('me').options[+e.dataset.name].textContent = playerName(+e.dataset.name, s); });
-  root.querySelectorAll('[data-name]').forEach(e => e.onchange = () => { s.players[+e.dataset.name] = e.value; rerender(); });
-  root.querySelectorAll('[data-piece]').forEach(e => e.onchange = () => { s.pieces[+e.dataset.piece] = +e.value; rerender(); });
+  // A player picks a character: one already in the game takes that card; a new one replaces the player's previous character.
+  root.querySelectorAll('[data-piece]').forEach(e => e.onchange = () => {
+    const i = +e.dataset.piece, k = s.deck.suspects.indexOf(e.value);
+    if (k >= 0) s.pieces[i] = k; else s.deck.suspects[s.pieces[i]] = e.value;
+    s.players = s.pieces.map(x => s.deck.suspects[x]);
+    rerender();
+  });
+  root.querySelectorAll('[data-suspect]').forEach(e => e.onchange = () => { s.deck.suspects[+e.dataset.suspect] = e.value; rerender(); });
   root.querySelectorAll('[data-count]').forEach(e => e.onchange = () => { s.counts[+e.dataset.count] = +e.value; rerender(); });
   root.querySelectorAll('[data-up]').forEach(e => e.onclick = () => swap(+e.dataset.up, +e.dataset.up - 1));
   root.querySelectorAll('[data-down]').forEach(e => e.onclick = () => swap(+e.dataset.down, +e.dataset.down + 1));
@@ -322,7 +340,7 @@ function saveSetup(s) {
   const info = deckInfo(s), names = info.names.map(n => n.trim().toLowerCase());
   const pieces = s.pieces.filter(x => x >= 0);
   const problems = [];
-  if (s.players.some(x => !x.trim())) problems.push('ogni giocatore deve avere un nome');
+  if (s.pieces.some(k => k < 0 || k >= SUSPECTS)) problems.push('ogni giocatore deve avere una pedina');
   if (names.some(n => !n)) problems.push('ogni carta deve avere un nome');
   if (new Set(names).size !== names.length) problems.push('ci sono carte con lo stesso nome');
   if (pieces.length !== new Set(pieces).size) problems.push('due giocatori hanno la stessa pedina');
@@ -339,6 +357,7 @@ function saveSetup(s) {
     const newIndex = new Map(s.orig.map((o, i) => [o, i]));
     turns = game.turns.map(t => ({...t, ask: newIndex.get(t.ask), reply: t.reply < 0 ? -1 : newIndex.get(t.reply)}));
   } else if (game.turns.length && !confirm('Carte o numero di carte sono cambiati: i turni registrati verranno azzerati. Continuare?')) return;
+  s.players = s.pieces.map(k => s.deck.suspects[k]);
   const {orig, ...clean} = s;
   game = {...clean, turns, rooms: sameStructure ? s.rooms : [], behavior: game.behavior, weights: game.weights};
   setupDraft = null; recordDraft = null; calculate(); show('dashboard');
