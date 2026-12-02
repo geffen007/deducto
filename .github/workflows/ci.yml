@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build
+        run: node build.js
+      - name: index.html allineato ai sorgenti
+        run: |
+          if ! git diff --exit-code -- index.html; then
+            echo "::error file=index.html::index.html non corrisponde a ui.html/engine.js/demo.js: esegui 'node build.js' e committa."
+            exit 1
+          fi
+      - name: Test
+        run: node test.js
