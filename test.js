@@ -5,5 +5,12 @@ r=solve({...demo,turns:demo.turns.slice(0,16),rooms:[13,17,20]});assert.equal(r.
 r=solve({...demo,turns:demo.turns.slice(0,28)});assert.equal(r.total,136);assert.equal(r.solutions.length,12);assert.deepEqual(r.strategy[0].cards,[0,6,15]);assert.ok(Math.abs(r.strategy[0].win-40/136)<1e-10);
 r=solve(demo);assert.equal(r.solutions.length,1);assert.deepEqual(r.solutions[0].cards,[0,6,15]);assert.equal(r.total,40);
 const weighted=solve({...demo,behavior:true});assert.equal(weighted.total,r.total);assert.deepEqual(weighted.solutions[0].cards,r.solutions[0].cards);
-assert.throws(()=>solve({...demo,turns:[{ask:0,reply:-1,cards:[0,6,13],card:null},{ask:1,reply:2,cards:[0,6,13],card:null}]}),/Nessuna distribuzione compatibile/);
-console.log('OK: conteggi iniziali, margini, replay, strategia, modello comportamentale, contraddizioni.');
+assert.throws(()=>solve({...demo,turns:[{ask:0,reply:-1,cards:[0,6,13],card:null},{ask:1,reply:2,cards:[0,6,13],card:null}]}),e=>e.turn===2&&/Contraddizione al turno #2/.test(e.message));
+const corrupt={...demo,turns:demo.turns.slice(0,20).map((t,i)=>i===9?{...t,reply:-1,card:null}:t)};
+assert.throws(()=>solve(corrupt),e=>e.turn===10&&/Senza il turno #10/.test(e.message));
+assert.equal(solve({...corrupt,turns:corrupt.turns.slice(0,9),countOnly:true}).total>0,true);
+r=solve({...demo,turns:demo.turns.slice(0,28)});assert.equal(r.exactStrategy,true);assert.equal(r.strategy[0].tie,true);assert.ok(r.tieCount>=1);
+r=solve({...demo,turns:demo.turns.slice(0,4),rooms:[]});assert.equal(r.exactStrategy,false);assert.ok(r.strategy.slice(0,r.tieCount).every(s=>s.tie&&r.strategy[0].gain-s.gain<=r.tieMargin+0.1));
+for(let i=1;i<r.tieCount;i++)assert.ok(r.strategy[i-1].win>=r.strategy[i].win);
+r=solve({...demo,turns:demo.turns.slice(0,16),rooms:[15]});assert.equal(r.exactStrategy,true);
+console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia esatta, modello comportamentale, contraddizioni e turno colpevole.');
