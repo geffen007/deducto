@@ -1,83 +1,361 @@
-/* Deducto: exact counting by subset dynamic programming; strategy by posterior sampling. */
+/* Deducto engine.
+ * Exact counting by a card-by-card dynamic programme: unknown cards are dealt one at a time (suspects, weapons, rooms).
+ * A state holds the remaining hand size of every opponent, which categories already have their envelope card and
+ * which "has at least one of these cards" groups are still unsatisfied. States that only differ in *which* card went
+ * to the envelope share the same future, so they are merged; the joint envelope distribution is rebuilt in a second
+ * forward pass. Strategy and behavioural weights work on exact posterior samples (all distributions when few). */
+
 // Exact strategy costs ~ distributions × candidate rooms; above this budget it samples.
-const EXACT_BUDGET=40000, SAMPLES=5000;
+const EXACT_BUDGET = 40000, SAMPLES = 5000;
 // Sampled information gains within this margin of the best are reported as ties (≈2 standard deviations at 5000 samples).
-const TIE_MARGIN=0.03;
-const CATEGORIES = [['Scarlett','Adler','Peach','Peacock','Plum','Mustard'],['Pugnale','Candeliere','Corda','Tubo di piombo','Chiave inglese','Pistola'],['Cucina','Sala da ballo','Serra','Sala da biliardo','Biblioteca','Studio','Ingresso','Salotto','Sala da pranzo']];
-const CARDS=CATEGORIES.flat();
-function solve(game){
- const {players,me,own,turns}=game, N=players.length, all=CARDS.map((_,i)=>i), unknown=all.filter(i=>!own.includes(i)), n=unknown.length, S=1<<n, full=S-1, map=new Map(unknown.map((c,i)=>[c,1<<i]));
- const bm=cs=>cs.reduce((m,c)=>m|(map.get(c)||0),0), counts=game.counts, others=players.map((_,i)=>i).filter(i=>i!==me);
- const fail=msg=>{throw Error(msg)};
- if(N<3||N>6||counts.length!==N||counts.some(c=>!Number.isInteger(c)||c<0)||counts.reduce((a,b)=>a+b,0)!==18||own.length!==counts[me]||new Set(own).size!==own.length||own.some(c=>!all.includes(c)))fail('Verifica numero di carte e giocatori. Devono esserci 18 carte distribuite.');
- const allow=Array(N).fill(full), required=Array(N).fill(0), groups=Array.from({length:N},()=>[]), behavior=Array.from({length:N},()=>[]), shown=Array.from({length:N},()=>new Set());
- for(const [idx,t] of turns.entries()){
-  const {ask,reply,cards,card}=t; if(!Number.isInteger(ask)||ask<0||ask>=N||!Number.isInteger(reply)||reply< -1||reply>=N||reply===ask||cards.length!==3||!cards.every((c,j)=>CATEGORIES[j].includes(CARDS[c])))fail('Turno '+(idx+1)+' non valido.');
-  const mask=bm(cards), ownHit=cards.some(c=>own.includes(c));
-  for(let k=1;k<N;k++){const p=(ask+k)%N;if(p===reply)break;if(p===me&&ownHit)fail('Turno '+(idx+1)+': avresti dovuto rispondere.');allow[p]&=~mask;}
-  if(reply===me&&!ownHit)fail('Turno '+(idx+1)+': non possiedi carte richieste.');
-  if(reply>=0&&reply!==me){if(!mask)fail('Turno '+(idx+1)+': risposta impossibile.');groups[reply].push({mask,num:idx+1});}
-  if(card!==null&&card!==undefined&&card!==-1){if(reply<0||!cards.includes(card))fail('Carta mostrata non valida al turno '+(idx+1));if(reply===me){if(!own.includes(card))fail('Carta mostrata non tua.');shown[ask].add(card);}else{if(!map.has(card))fail('Un avversario ha mostrato una tua carta.');required[reply]|=map.get(card);}}
-  if(ask!==me)behavior[ask].push(mask);
- }
- function pop(x){let c=0;while(x){x&=x-1;c++}return c}
- function hands(mask,k,fn){if(k===0){fn(0);return}if(k===1){while(mask){const a=mask&-mask;mask^=a;fn(a)}return}if(k===2){while(mask){const a=mask&-mask;mask^=a;let q=mask;while(q){const b=q&-q;q^=b;fn(a|b)}}return}if(k===3){while(mask){const a=mask&-mask;mask^=a;let q=mask;while(q){const b=q&-q;q^=b;let r=q;while(r){const c=r&-r;r^=c;fn(a|b|c)}}}return}function rec(m,left,h){if(!left){fn(h);return}while(m){const b=m&-m;m^=b;rec(m,left-1,h|b)}}rec(mask,k,0)}
- const weights=game.behavior?game.weights||[1,.9,.8,.02]:[1,1,1,1], weighted=weights.some(w=>w!==1);
- const infos=others.map(p=>{const w=new Float64Array(S);let count=0;const observations=[...new Set(behavior[p])];hands(allow[p],counts[p],h=>{if((h&required[p])!==required[p]||groups[p].some(g=>!(g.mask&h)))return;let v=1;for(const m of observations)v*=Math.max(.000001,weights[pop(m&h)]??1);w[h]=v;count++});return {p,w,count}}).sort((a,b)=>a.count-b.count);
- const K=infos.length, categoryMasks=CATEGORIES.map((_,j)=>bm(all.filter(c=>c>= (j===0?0:j===1?6:12)&&c<(j===0?6:j===1?12:21))));
- const envelopeOK=m=>categoryMasks.every(c=>pop(c&m)===1);
- const F=[new Float64Array(S)], W=[new Float64Array(S)], states=[[0]];F[0][0]=W[0][0]=1;
- function edges(d,m,fn){const {p,w}=infos[d];hands(allow[p]&~m,counts[p],h=>{if(w[h]>0)fn(h,w[h])})}
- for(let d=0;d<K;d++){const f=new Float64Array(S),w=new Float64Array(S),active=[];for(const m of states[d])edges(d,m,(h,v)=>{const a=m|h;if(!f[a])active.push(a);f[a]+=F[d][m];w[a]+=W[d][m]*v});F.push(f);W.push(w);states.push(active)}
- const E=[], ownCounts=Array.from({length:N},()=>Array(21).fill(0)), ownWeights=Array.from({length:N},()=>Array(21).fill(0));let total=0,totalW=0;
- const B=Array.from({length:K+1},()=>new Float64Array(S)), BW=Array.from({length:K+1},()=>new Float64Array(S));
- const cardsOf=m=>unknown.filter((_,i)=>m&(1<<i));
- for(const m of states[K]){const e=full^m;if(!envelopeOK(e))continue;B[K][m]=BW[K][m]=1;total+=F[K][m];totalW+=W[K][m];E.push({cards:cardsOf(e),count:F[K][m],weight:W[K][m]})}
- if(!total){if(game.countOnly)return {total:0};throw conflictError(game)}
- if(game.countOnly)return {total};
- for(let d=K-1;d>=0;d--){const p=infos[d].p;for(const m of states[d])edges(d,m,(h,v)=>{const a=m|h,b=B[d+1][a];if(!b)return;const bw=BW[d+1][a]*v;B[d][m]+=b;BW[d][m]+=bw;const c=F[d][m]*b,w=W[d][m]*bw;let bits=h;while(bits){const bit=bits&-bits;bits^=bit;const card=unknown[31-Math.clz32(bit)];ownCounts[p][card]+=c;ownWeights[p][card]+=w}})}
- for(const c of own){ownCounts[me][c]=total;ownWeights[me][c]=totalW}
- const envCount=Array(21).fill(0),envWeight=Array(21).fill(0);for(const e of E)for(const c of e.cards){envCount[c]+=e.count;envWeight[c]+=e.weight}
- // Reproducible posterior draws; exact enumeration when sufficiently small.
- let seed=game.seed??123456789;function rand(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
- const envId=m=>{const [a,b,c]=cardsOf(m);return a*54+(b-6)*9+(c-12)}, ENVS=324;
- const samples=[]; const owner=Array(21).fill(-1);for(const c of own)owner[c]=me;
- function samplePath(d,m,prob,exact){if(d===K){samples.push({owner:owner.slice(),env:envId(full^m),weight:prob});return}const p=infos[d].p;let chosen=0;let r=rand()*BW[d][m];edges(d,m,(h,v)=>{const a=m|h,b=BW[d+1][a]*v;if(!b)return;if(exact){for(const c of cardsOf(h))owner[c]=p;samplePath(d+1,a,prob*v,true);for(const c of cardsOf(h))owner[c]=-1}else if(!chosen){r-=b;if(r<=0)chosen=h}});if(!exact){if(!chosen&&counts[p]!==0)throw Error('Errore campionamento');for(const c of cardsOf(chosen))owner[c]=p;samplePath(d+1,m|chosen,1,false);for(const c of cardsOf(chosen))owner[c]=-1}}
- const rooms=game.rooms?.length?game.rooms:all.filter(c=>c>=12), exact=total*rooms.length<=(game.exactBudget??EXACT_BUDGET);
- if(exact)samplePath(0,0,1,true);else for(let i=0,n=game.samples??SAMPLES;i<n;i++)samplePath(0,0,1,false);
- const sum=samples.reduce((s,x)=>s+x.weight,0);for(const s of samples)s.weight/=sum;
- // Flat typed arrays: per sample, each card's seat distance from me (0 = mine or envelope -> never responds).
- const NS=samples.length, dist=new Uint8Array(NS*21), envOf=new Uint16Array(NS), wOf=new Float64Array(NS), inEnv=new Uint8Array(NS*21);
- samples.forEach((s,i)=>{envOf[i]=s.env;wOf[i]=s.weight;for(let c=0;c<21;c++){const o=s.owner[c];dist[i*21+c]=o<0||o===me?0:(o-me+N)%N;inEnv[i*21+c]=o<0?1:0}});
- const xlogx=z=>z>0?z*Math.log2(z):0;
- const prior=new Float64Array(ENVS);for(let i=0;i<NS;i++)prior[envOf[i]]+=wOf[i];let H=0;for(const z of prior)H-=xlogx(z);
- // Observation key: 0 = nobody responds, otherwise 1 + seat*21 + shown card.
- const KEYS=1+N*21, obsTotal=new Float64Array(KEYS), obsEnv=new Float64Array(KEYS*ENVS), touched=[];
- const strategy=[];
- for(const a of all.slice(0,6))for(const b of all.slice(6,12))for(const c of rooms){const q=[a,b,c];let win=0;
-  for(let i=0;i<NS;i++){const o=i*21,w=wOf[i],e=envOf[i];let best=99,m0=-1,m1=-1,m2=-1;
-   for(const x of q){const d=dist[o+x];if(!d)continue;if(d<best){best=d;m0=x;m1=m2=-1}else if(d===best){if(m1<0)m1=x;else m2=x}}
-   if(best===99){if(inEnv[o+a]&&inEnv[o+b]&&inEnv[o+c])win+=w;if(!obsTotal[0])touched.push(0);obsTotal[0]+=w;obsEnv[e]+=w;continue}
-   const seat=(me+best)%N, n=1+(m1>=0)+(m2>=0), share=w/n;
-   for(const x of [m0,m1,m2]){if(x<0)continue;const k=1+seat*21+x;if(!obsTotal[k])touched.push(k);obsTotal[k]+=share;obsEnv[k*ENVS+e]+=share}}
-  let conditional=0;
-  for(const k of touched){const t=obsTotal[k],base=k*ENVS;let h=0;for(let e=0;e<ENVS;e++){const v=obsEnv[base+e];if(v){h-=xlogx(v/t);obsEnv[base+e]=0}}conditional+=t*h;obsTotal[k]=0}
-  touched.length=0;
-  strategy.push({cards:q,gain:Math.max(0,H-conditional),win})}
- strategy.sort((a,b)=>b.gain-a.gain||b.win-a.win);
- // Among moves that are equivalent within the estimation error, prefer the one most likely to win outright.
- const best=strategy[0]?.gain??0, margin=exact?1e-9:TIE_MARGIN;for(const s of strategy)s.tie=best-s.gain<=margin;
- const tieCount=strategy.filter(s=>s.tie).length;strategy.sort((a,b)=>(b.tie-a.tie)||(a.tie?b.win-a.win||b.gain-a.gain:b.gain-a.gain));
- return {total,totalW,solutions:E.sort((a,b)=>b.weight-a.weight),envCount,envWeight,ownCounts,ownWeights,groups:groups.map(g=>g.map(x=>({num:x.num,cards:cardsOf(x.mask)}))),shown:shown.map(s=>[...s]),strategy:strategy.slice(0,8),tieCount,tieMargin:margin,sampleCount:samples.length,exactStrategy:exact,weighted};
+const TIE_MARGIN = 0.03;
+const CLASSIC_DECK = {
+  suspects: ['Scarlett', 'Adler', 'Peach', 'Peacock', 'Plum', 'Mustard'],
+  weapons: ['Pugnale', 'Candeliere', 'Corda', 'Tubo di piombo', 'Chiave inglese', 'Pistola'],
+  rooms: ['Cucina', 'Sala da ballo', 'Serra', 'Sala da biliardo', 'Biblioteca', 'Studio', 'Ingresso', 'Salotto', 'Sala da pranzo'],
+};
+const CATEGORIES = [CLASSIC_DECK.suspects, CLASSIC_DECK.weapons, CLASSIC_DECK.rooms];
+const CARDS = CATEGORIES.flat();
+const MAX_PLAYERS = 6;
+
+// Card layout of a game: indices are contiguous per category (suspects, then weapons, then rooms).
+function deckInfo(game) {
+  const d = game.deck || CLASSIC_DECK;
+  const cats = [d.suspects, d.weapons, d.rooms];
+  const sizes = cats.map(c => c.length);
+  const offsets = [0, sizes[0], sizes[0] + sizes[1]];
+  const total = sizes[0] + sizes[1] + sizes[2];
+  const catOf = c => (c < offsets[1] ? 0 : c < offsets[2] ? 1 : 2);
+  return {cats, sizes, offsets, total, catOf, names: cats.flat()};
 }
+
+function solve(game) {
+  const {players, me, own, turns, counts} = game;
+  const N = players.length, D = deckInfo(game), T = D.total;
+  const fail = msg => { throw Error(msg); };
+  const isCard = c => Number.isInteger(c) && c >= 0 && c < T;
+  if (D.sizes.some(s => s < 1)) fail('Ogni categoria deve avere almeno una carta.');
+  if (N < 3 || N > MAX_PLAYERS || counts.length !== N || counts.some(c => !Number.isInteger(c) || c < 0) ||
+      counts.reduce((a, b) => a + b, 0) !== T - 3 || own.length !== counts[me] || new Set(own).size !== own.length || !own.every(isCard))
+    fail('Verifica numero di carte e giocatori. Devono esserci ' + (T - 3) + ' carte distribuite.');
+
+  // ---- Constraints from the turns ----
+  const ownSet = new Set(own);
+  const allow = Array.from({length: N}, () => new Array(T).fill(true));
+  const required = Array.from({length: N}, () => new Set());
+  const groups = Array.from({length: N}, () => []);
+  const behavior = Array.from({length: N}, () => []);
+  const shown = Array.from({length: N}, () => new Set());
+  turns.forEach((t, idx) => {
+    const {ask, reply, cards, card} = t, num = idx + 1;
+    if (!Number.isInteger(ask) || ask < 0 || ask >= N || !Number.isInteger(reply) || reply < -1 || reply >= N || reply === ask ||
+        !Array.isArray(cards) || cards.length !== 3 || !cards.every((c, j) => isCard(c) && D.catOf(c) === j))
+      fail('Turno ' + num + ' non valido.');
+    const ownHit = cards.some(c => ownSet.has(c));
+    for (let k = 1; k < N; k++) {
+      const p = (ask + k) % N;
+      if (p === reply) break;
+      if (p === me && ownHit) fail('Turno ' + num + ': avresti dovuto rispondere.');
+      for (const c of cards) allow[p][c] = false;
+    }
+    if (reply === me && !ownHit) fail('Turno ' + num + ': non possiedi carte richieste.');
+    if (reply >= 0 && reply !== me) {
+      const unknownCards = cards.filter(c => !ownSet.has(c));
+      if (!unknownCards.length) fail('Turno ' + num + ': risposta impossibile.');
+      groups[reply].push({num, cards: unknownCards});
+    }
+    if (card !== null && card !== undefined && card !== -1) {
+      if (reply < 0 || !cards.includes(card)) fail('Carta mostrata non valida al turno ' + num);
+      if (reply === me) { if (!ownSet.has(card)) fail('Carta mostrata non tua.'); shown[ask].add(card); }
+      else { if (ownSet.has(card)) fail('Un avversario ha mostrato una tua carta.'); required[reply].add(card); }
+    }
+    if (ask !== me) behavior[ask].push(cards.filter(c => !ownSet.has(c)));
+  });
+
+  // ---- Dealing order and holders ----
+  const opp = players.map((_, i) => i).filter(i => i !== me); // holder h -> player
+  const K = opp.length, ENV = K;
+  const unknown = [...Array(T).keys()].filter(c => !ownSet.has(c)); // ordered by category
+  const L = unknown.length;
+  const pos = new Map(unknown.map((c, i) => [c, i]));
+  let impossible = false;
+  const reqBy = new Map();
+  opp.forEach((p, h) => {
+    for (const c of required[p]) {
+      if (reqBy.has(c) && reqBy.get(c) !== h) impossible = true;
+      reqBy.set(c, h);
+    }
+  });
+  const holders = unknown.map(c => {
+    if (reqBy.has(c)) { const h = reqBy.get(c); if (!allow[opp[h]][c]) impossible = true; return [h]; }
+    const hs = [];
+    opp.forEach((p, h) => { if (allow[p][c]) hs.push(h); });
+    hs.push(ENV);
+    return hs;
+  });
+  // Groups: only cards the player may hold; drop groups satisfied by a required card, duplicates and dominated ones.
+  let gs = [];
+  opp.forEach((p, h) => {
+    for (const g of groups[p]) {
+      if (g.cards.some(c => required[p].has(c))) continue;
+      const cs = g.cards.filter(c => allow[p][c]).map(c => pos.get(c)).sort((a, b) => a - b);
+      if (!cs.length) { impossible = true; continue; }
+      gs.push({h, cards: cs, key: h + ':' + cs.join(',')});
+    }
+  });
+  gs = [...new Map(gs.map(g => [g.key, g])).values()];
+  gs = gs.filter(g => !gs.some(o => o !== g && o.h === g.h && o.cards.length < g.cards.length && o.cards.every(x => g.cards.includes(x))));
+  const G = gs.length, WORDS = Math.max(1, Math.ceil(G / 30));
+  const satisfies = unknown.map(() => new Map()), closes = unknown.map(() => []);
+  gs.forEach((g, id) => {
+    for (const i of g.cards) { const m = satisfies[i]; if (!m.has(g.h)) m.set(g.h, []); m.get(g.h).push(id); }
+    closes[g.cards[g.cards.length - 1]].push(id);
+  });
+  const lastOfCat = [-1, -1, -1];
+  unknown.forEach((c, i) => { lastOfCat[D.catOf(c)] = i; });
+  if (lastOfCat.includes(-1)) impossible = true; // a whole category is in my hand
+
+  // ---- Forward pass: layers of merged states ----
+  const capRadix = [];
+  let radix = 1;
+  for (let h = 0; h < K; h++) { capRadix.push(radix); radix *= counts[opp[h]] + 1; }
+  const numericKey = radix * 8 * Math.pow(2, G) < Number.MAX_SAFE_INTEGER;
+  const keyOf = (capCode, env, bits) => {
+    if (numericKey) { let k = capCode * 8 + env; for (let w = WORDS - 1; w >= 0; w--) k = k * 1073741824 + bits[w]; return k; }
+    return capCode + ',' + env + ',' + bits.join(',');
+  };
+  const startBits = new Array(WORDS).fill(0);
+  for (let id = 0; id < G; id++) startBits[(id / 30) | 0] |= 1 << (id % 30);
+  const startCaps = opp.map(p => counts[p]);
+  const startCode = startCaps.reduce((s, c, h) => s + c * capRadix[h], 0);
+  // layer i: {caps[], code[], env[], bits[], F: number[], edges: [state -> [holder, next, ...]]}
+  const layers = [{caps: [startCaps], code: [startCode], env: [0], bits: [startBits], F: [1], edges: []}];
+  if (!impossible) {
+    for (let i = 0; i < L; i++) {
+      const cur = layers[i], k = D.catOf(unknown[i]), flag = 1 << k;
+      const next = {caps: [], code: [], env: [], bits: [], F: [], edges: []}, index = new Map();
+      for (let s = 0; s < cur.F.length; s++) {
+        const out = [];
+        for (const h of holders[i]) {
+          let caps = cur.caps[s], code = cur.code[s], env = cur.env[s], bits = cur.bits[s];
+          if (h === ENV) { if (env & flag) continue; env |= flag; }
+          else {
+            if (!caps[h]) continue;
+            caps = caps.slice(); caps[h]--; code -= capRadix[h];
+            const sat = satisfies[i].get(h);
+            if (sat) { bits = bits.slice(); for (const id of sat) bits[(id / 30) | 0] &= ~(1 << (id % 30)); }
+          }
+          if (closes[i].some(id => bits[(id / 30) | 0] & (1 << (id % 30)))) continue;
+          if (i === lastOfCat[k] && !(env & flag)) continue;
+          const key = keyOf(code, env, bits);
+          let n = index.get(key);
+          if (n === undefined) {
+            n = next.F.length; index.set(key, n);
+            next.caps.push(caps); next.code.push(code); next.env.push(env); next.bits.push(bits); next.F.push(0);
+          }
+          next.F[n] += cur.F[s];
+          out.push(h, n);
+        }
+        cur.edges.push(out);
+      }
+      layers.push(next);
+      if (!next.F.length) break;
+    }
+  }
+  const complete = layers.length === L + 1;
+  const last = layers[layers.length - 1];
+  const total = complete ? last.F.reduce((a, b) => a + b, 0) : 0;
+  if (!total) { if (game.countOnly) return {total: 0}; throw conflictError(game); }
+  if (game.countOnly) return {total};
+
+  // ---- Backward pass ----
+  const B = new Array(L + 1);
+  B[L] = new Array(last.F.length).fill(1);
+  for (let i = L - 1; i >= 0; i--) {
+    const cur = layers[i], b = new Array(cur.F.length).fill(0);
+    for (let s = 0; s < cur.F.length; s++) { const e = cur.edges[s]; let v = 0; for (let x = 0; x < e.length; x += 2) v += B[i + 1][e[x + 1]]; b[s] = v; }
+    B[i] = b;
+  }
+
+  // ---- Marginals: who holds each card ----
+  const envCount = new Array(T).fill(0);
+  const ownCounts = Array.from({length: N}, () => new Array(T).fill(0));
+  for (let i = 0; i < L; i++) {
+    const cur = layers[i], c = unknown[i];
+    for (let s = 0; s < cur.F.length; s++) {
+      const e = cur.edges[s], f = cur.F[s];
+      for (let x = 0; x < e.length; x += 2) {
+        const m = f * B[i + 1][e[x + 1]];
+        if (e[x] === ENV) envCount[c] += m; else ownCounts[opp[e[x]]][c] += m;
+      }
+    }
+  }
+  for (const c of own) ownCounts[me][c] = total;
+  // Floating point: a card is certain exactly when every other holder received no mass at all.
+  for (let c = 0; c < T; c++) {
+    const masses = [envCount[c], ...ownCounts.map(r => r[c])], nz = masses.filter(m => m > 0);
+    if (nz.length === 1) { if (envCount[c] > 0) envCount[c] = total; else ownCounts.forEach(r => { if (r[c] > 0) r[c] = total; }); }
+  }
+
+  // ---- Joint envelope distribution: second forward pass carrying (suspect, weapon) identity ----
+  const [SS, SW, SR] = D.sizes, V = SS * SW;
+  const joint = new Float64Array(V * SR);
+  {
+    let vec = [new Float64Array(V)]; vec[0][0] = 1;
+    for (let i = 0; i < L; i++) {
+      const cur = layers[i], c = unknown[i], k = D.catOf(c), local = c - D.offsets[k];
+      const nextVec = Array.from({length: layers[i + 1].F.length}, () => null);
+      for (let s = 0; s < cur.F.length; s++) {
+        const e = cur.edges[s], v = vec[s];
+        for (let x = 0; x < e.length; x += 2) {
+          const n = e[x + 1];
+          if (e[x] === ENV && k === 2) { const b = B[i + 1][n]; for (let j = 0; j < V; j++) if (v[j]) joint[j * SR + local] += v[j] * b; }
+          let t = nextVec[n]; if (!t) t = nextVec[n] = new Float64Array(V);
+          if (e[x] === ENV && k === 0) { t[local * SW] += v[0]; }
+          else if (e[x] === ENV && k === 1) { for (let a = 0; a < SS; a++) t[a * SW + local] += v[a * SW]; }
+          else for (let j = 0; j < V; j++) t[j] += v[j];
+        }
+      }
+      vec = nextVec;
+    }
+  }
+  const E = [];
+  for (let j = 0; j < V; j++) for (let r = 0; r < SR; r++) {
+    const m = joint[j * SR + r];
+    if (m > 0) E.push({cards: [Math.floor(j / SW), D.offsets[1] + (j % SW), D.offsets[2] + r], count: m, weight: m});
+  }
+
+  // ---- Posterior samples (all distributions when few) ----
+  let seed = game.seed ?? 123456789;
+  const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const allRooms = [...Array(SR).keys()].map(r => D.offsets[2] + r);
+  const rooms = (game.rooms || []).filter(c => allRooms.includes(c));
+  const candidateRooms = rooms.length ? rooms : allRooms;
+  const exact = total * candidateRooms.length <= (game.exactBudget ?? EXACT_BUDGET);
+  const samples = [];
+  const owner = new Array(T).fill(-1);
+  for (const c of own) owner[c] = me;
+  const envId = () => { const e = unknown.filter(c => owner[c] === -1); return (e[0] * SW + (e[1] - D.offsets[1])) * SR + (e[2] - D.offsets[2]); };
+  const weights = game.behavior ? game.weights || [1, .9, .8, .02] : null;
+  const behaviorWeight = () => {
+    if (!weights) return 1;
+    let w = 1;
+    opp.forEach(p => { for (const m of new Set(behavior[p].map(x => x.join(',')))) { const hit = m.split(',').filter(c => owner[+c] === p).length; w *= Math.max(1e-6, weights[hit] ?? 1); } });
+    return w;
+  };
+  const record = () => samples.push({owner: owner.slice(), env: envId(), weight: behaviorWeight()});
+  if (exact) {
+    const walk = (i, s) => {
+      if (i === L) { record(); return; }
+      const e = layers[i].edges[s];
+      for (let x = 0; x < e.length; x += 2) {
+        if (!B[i + 1][e[x + 1]]) continue;
+        owner[unknown[i]] = e[x] === ENV ? -1 : opp[e[x]];
+        walk(i + 1, e[x + 1]);
+      }
+      owner[unknown[i]] = -1;
+    };
+    walk(0, 0);
+  } else {
+    for (let n = 0, count = game.samples ?? SAMPLES; n < count; n++) {
+      let s = 0;
+      for (let i = 0; i < L; i++) {
+        const e = layers[i].edges[s];
+        let r = rand() * B[i][s], pick = -1;
+        for (let x = 0; x < e.length; x += 2) { r -= B[i + 1][e[x + 1]]; if (r <= 0 && B[i + 1][e[x + 1]]) { pick = x; break; } }
+        if (pick < 0) for (let x = e.length - 2; x >= 0; x -= 2) if (B[i + 1][e[x + 1]]) { pick = x; break; }
+        owner[unknown[i]] = e[pick] === ENV ? -1 : opp[e[pick]];
+        s = e[pick + 1];
+      }
+      record();
+      for (const c of unknown) owner[c] = -1;
+    }
+  }
+
+  // ---- Behavioural weights: ratio estimates on top of exact counts (exact when all distributions are enumerated) ----
+  const weighted = !!weights && weights.some(w => w !== 1);
+  let envWeight = envCount.slice(), ownWeights = ownCounts.map(r => r.slice());
+  if (weighted) {
+    const meanW = samples.reduce((a, s) => a + s.weight, 0) / samples.length;
+    const ratio = (sel) => { let n = 0, w = 0; for (const s of samples) if (sel(s)) { n++; w += s.weight; } return n ? (w / n) / meanW : 1; };
+    for (const c of unknown) {
+      envWeight[c] = envCount[c] * ratio(s => s.owner[c] === -1);
+      for (const p of opp) ownWeights[p][c] = ownCounts[p][c] * ratio(s => s.owner[c] === p);
+      const sum = envWeight[c] + opp.reduce((a, p) => a + ownWeights[p][c], 0);
+      envWeight[c] *= total / sum; for (const p of opp) ownWeights[p][c] *= total / sum;
+    }
+    for (const sol of E) { const id = (sol.cards[0] * SW + (sol.cards[1] - D.offsets[1])) * SR + (sol.cards[2] - D.offsets[2]); sol.weight = sol.count * ratio(s => s.env === id); }
+    const sw = E.reduce((a, s) => a + s.weight, 0);
+    for (const sol of E) sol.weight *= total / sw;
+  }
+  const sum = samples.reduce((a, s) => a + s.weight, 0);
+  for (const s of samples) s.weight /= sum;
+
+  // ---- Strategy: expected entropy reduction of the solution for each suggestion I can make ----
+  const ENVS = SS * SW * SR, NS = samples.length;
+  const dist = new Uint8Array(NS * T), inEnv = new Uint8Array(NS * T), envOf = new Uint32Array(NS), wOf = new Float64Array(NS);
+  samples.forEach((s, i) => {
+    envOf[i] = s.env; wOf[i] = s.weight;
+    for (let c = 0; c < T; c++) { const o = s.owner[c]; dist[i * T + c] = o < 0 || o === me ? 0 : (o - me + N) % N; inEnv[i * T + c] = o < 0 ? 1 : 0; }
+  });
+  const xlogx = z => (z > 0 ? z * Math.log2(z) : 0);
+  const prior = new Float64Array(ENVS);
+  for (let i = 0; i < NS; i++) prior[envOf[i]] += wOf[i];
+  let H = 0; for (const z of prior) H -= xlogx(z);
+  // Observation key: 0 = nobody responds, otherwise 1 + seat*T + shown card.
+  const KEYS = 1 + N * T, obsTotal = new Float64Array(KEYS), obsEnv = new Float64Array(KEYS * ENVS), touched = [];
+  const strategy = [];
+  for (let a = 0; a < SS; a++) for (let b = D.offsets[1]; b < D.offsets[2]; b++) for (const c of candidateRooms) {
+    const q = [a, b, c];
+    let win = 0;
+    for (let i = 0; i < NS; i++) {
+      const o = i * T, w = wOf[i], e = envOf[i];
+      let best = 99, m0 = -1, m1 = -1, m2 = -1;
+      for (const x of q) { const d = dist[o + x]; if (!d) continue; if (d < best) { best = d; m0 = x; m1 = m2 = -1; } else if (d === best) { if (m1 < 0) m1 = x; else m2 = x; } }
+      const add = (key, share) => {
+        if (!obsTotal[key]) touched.push(key);
+        obsTotal[key] += share; obsEnv[key * ENVS + e] += share;
+      };
+      if (best === 99) { if (inEnv[o + a] && inEnv[o + b] && inEnv[o + c]) win += w; add(0, w); continue; }
+      const seat = (me + best) % N, n = 1 + (m1 >= 0) + (m2 >= 0), share = w / n;
+      for (const x of [m0, m1, m2]) if (x >= 0) add(1 + seat * T + x, share);
+    }
+    let conditional = 0;
+    for (const key of touched) {
+      const t = obsTotal[key];
+      const base = key * ENVS;
+      let h = 0; for (let e = 0; e < ENVS; e++) { const v = obsEnv[base + e]; if (v) { h -= xlogx(v / t); obsEnv[base + e] = 0; } }
+      conditional += t * h; obsTotal[key] = 0;
+    }
+    touched.length = 0;
+    strategy.push({cards: q, gain: Math.max(0, H - conditional), win});
+  }
+  strategy.sort((a, b) => b.gain - a.gain || b.win - a.win);
+  // Among moves that are equivalent within the estimation error, prefer the one most likely to win outright.
+  const bestGain = strategy[0]?.gain ?? 0, margin = exact ? 1e-9 : TIE_MARGIN;
+  for (const s of strategy) s.tie = bestGain - s.gain <= margin;
+  const tieCount = strategy.filter(s => s.tie).length;
+  strategy.sort((a, b) => (b.tie - a.tie) || (a.tie ? b.win - a.win || b.gain - a.gain : b.gain - a.gain));
+
+  return {
+    total, totalW: total, solutions: E.sort((a, b) => b.weight - a.weight), envCount, envWeight, ownCounts, ownWeights,
+    groups: groups.map(g => g.map(x => ({num: x.num, cards: x.cards}))), shown: shown.map(s => [...s]),
+    strategy: strategy.slice(0, 8), tieCount, tieMargin: margin, sampleCount: samples.length, exactStrategy: exact, weighted,
+  };
+}
+
 // Adding turns can only remove distributions, so the first inconsistent prefix is found by binary search.
-function conflictError(game){
- const ok=k=>{try{return solve({...game,turns:game.turns.slice(0,k),countOnly:true}).total>0}catch(e){return false}};
- const n=game.turns.length;
- if(!ok(0)){const e=Error('Nessuna distribuzione compatibile già senza turni: controlla giocatori, numero di carte e le tue carte.');e.turn=0;return e}
- let lo=0,hi=n;while(hi-lo>1){const mid=(lo+hi)>>1;if(ok(mid))lo=mid;else hi=mid}
- const without=n>1&&ok2(game,hi);
- const e=Error('Contraddizione al turno #'+hi+': non è compatibile con i turni precedenti. '+(without?'Senza il turno #'+hi+' la partita torna coerente.':'L\'errore può essere in questo turno o in uno precedente.'));e.turn=hi;return e
+function conflictError(game) {
+  const ok = turns => { try { return solve({...game, turns, countOnly: true}).total > 0; } catch (e) { return false; } };
+  const n = game.turns.length;
+  if (!ok([])) { const e = Error('Nessuna distribuzione compatibile già senza turni: controlla giocatori, numero di carte e le tue carte.'); e.turn = 0; return e; }
+  let lo = 0, hi = n;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (ok(game.turns.slice(0, mid))) lo = mid; else hi = mid; }
+  const without = n > 1 && ok(game.turns.filter((_, i) => i !== hi - 1));
+  const e = Error('Contraddizione al turno #' + hi + ': non è compatibile con i turni precedenti. ' +
+    (without ? 'Senza il turno #' + hi + ' la partita torna coerente.' : "L'errore può essere in questo turno o in uno precedente."));
+  e.turn = hi;
+  return e;
 }
-function ok2(game,k){try{return solve({...game,turns:game.turns.filter((_,i)=>i!==k-1),countOnly:true}).total>0}catch(e){return false}}
-if(typeof module!=='undefined')module.exports={solve,CARDS,CATEGORIES};
+
+if (typeof module !== 'undefined') module.exports = {solve, deckInfo, CARDS, CATEGORIES, CLASSIC_DECK, MAX_PLAYERS};

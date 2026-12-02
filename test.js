@@ -14,3 +14,57 @@ r=solve({...demo,turns:demo.turns.slice(0,4),rooms:[]});assert.equal(r.exactStra
 for(let i=1;i<r.tieCount;i++)assert.ok(r.strategy[i-1].win>=r.strategy[i].win);
 r=solve({...demo,turns:demo.turns.slice(0,16),rooms:[15]});assert.equal(r.exactStrategy,true);
 console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia esatta, modello comportamentale, contraddizioni e turno colpevole.');
+// Non-classic decks: compare with brute-force enumeration on small decks with random turns.
+{
+  const {solve: S} = require('./engine');
+  const rng = seed => () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const deckOf = sizes => ({suspects: Array.from({length: sizes[0]}, (_, i) => 's' + i), weapons: Array.from({length: sizes[1]}, (_, i) => 'w' + i), rooms: Array.from({length: sizes[2]}, (_, i) => 'r' + i)});
+  for (const [sizes, N, seed] of [[[3, 3, 4], 3, 1], [[3, 4, 4], 3, 2], [[4, 3, 5], 4, 3], [[3, 3, 5], 4, 4]]) {
+    const r = rng(seed), T = sizes[0] + sizes[1] + sizes[2], off = [0, sizes[0], sizes[0] + sizes[1]];
+    const env = [0, 1, 2].map(k => off[k] + Math.floor(r() * sizes[k]));
+    const rest = [...Array(T).keys()].filter(c => !env.includes(c));
+    for (let i = rest.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [rest[i], rest[j]] = [rest[j], rest[i]]; }
+    const counts = Array.from({length: N}, (_, i) => Math.floor(rest.length / N) + (i < rest.length % N ? 1 : 0));
+    const hands = []; let o = 0; for (const c of counts) { hands.push(rest.slice(o, o + c)); o += c; }
+    const turns = [];
+    for (let t = 0; t < 8; t++) {
+      const ask = t % N, cards = [0, 1, 2].map(k => off[k] + Math.floor(r() * sizes[k]));
+      let reply = -1, card = null;
+      for (let k = 1; k < N; k++) { const p = (ask + k) % N, m = cards.filter(c => hands[p].includes(c)); if (m.length) { reply = p; card = ask === 0 || p === 0 ? m[0] : null; break; } }
+      turns.push({ask, reply, cards, card});
+    }
+    const game = {players: Array.from({length: N}, (_, i) => 'P' + i), me: 0, counts, own: hands[0], turns, deck: deckOf(sizes)};
+    // Brute force: assign every unknown card to an opponent or the envelope.
+    const unknown = [...Array(T).keys()].filter(c => !hands[0].includes(c)), owner = new Array(T).fill(-1);
+    for (const c of hands[0]) owner[c] = 0;
+    let total = 0; const envCount = new Array(T).fill(0), sol = new Map();
+    const consistent = () => {
+      for (const [k, cat] of [[0, 0], [1, 1], [2, 2]]) if (unknown.filter(c => owner[c] === -1 && (c >= off[cat] && c < (cat < 2 ? off[cat + 1] : T))).length !== 1) return false;
+      for (const t of turns) {
+        for (let k = 1; k < N; k++) { const p = (t.ask + k) % N; if (p === t.reply) break; if (t.cards.some(c => owner[c] === p)) return false; }
+        if (t.reply >= 0 && !t.cards.some(c => owner[c] === t.reply)) return false;
+        if (t.card != null && owner[t.card] !== t.reply) return false;
+      }
+      return true;
+    };
+    const left = counts.slice();
+    (function go(i) {
+      if (i === unknown.length) {
+        if (!consistent()) return;
+        total++; const e = unknown.filter(c => owner[c] === -1);
+        for (const c of e) envCount[c]++; sol.set(e.join(), 1); return;
+      }
+      const c = unknown[i];
+      for (let p = 1; p < N; p++) if (left[p]) { left[p]--; owner[c] = p; go(i + 1); left[p]++; }
+      owner[c] = -1; go(i + 1);
+    })(0);
+    const res = S(game);
+    assert.equal(res.total, total, 'totale mazzo ' + sizes);
+    assert.equal(res.solutions.length, sol.size, 'soluzioni mazzo ' + sizes);
+    assert.ok(res.solutions.some(x => x.cards.join() === env.join()), 'soluzione vera');
+    for (let c = 0; c < T; c++) assert.ok(Math.abs(res.envCount[c] - envCount[c]) < 1e-9, 'busta carta ' + c);
+  }
+  // Validation follows the deck size.
+  assert.throws(() => S({players: ['a', 'b', 'c'], me: 0, counts: [6, 6, 6], own: [0, 1, 2, 6, 7, 12], turns: [], deck: {suspects: ['a', 'b', 'c', 'd', 'e', 'f'], weapons: Array(7).fill('w'), rooms: Array(9).fill('r')}}), /19 carte distribuite/);
+  console.log('OK: mazzi non classici confrontati con enumerazione completa.');
+}
