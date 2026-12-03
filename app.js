@@ -131,6 +131,9 @@ function applyResult(r) {
 }
 
 // ---------- Dashboard ----------
+// Information in bits as something a player understands: combinations expected to remain after the answer.
+const after = (r, gain) => r.solutions.length / Math.pow(2, gain);
+const fmtCombos = c => (c < 1.5 ? '1' : c < 10 ? c.toLocaleString('it-IT', {maximumFractionDigits: 1}) : num(c));
 function renderDashboard() {
   const d = $('dashboard');
   if (!result) { d.innerHTML = `<div class="panel"><h2>Il caso</h2><p class="muted">Il taccuino si aggiorna automaticamente dopo ogni ipotesi.</p><button onclick="show('setup')">Configura partita</button></div>`; return; }
@@ -152,10 +155,10 @@ function renderDashboard() {
   const rooms = deck.cats[2].map((_, i) => deck.offsets[2] + i);
   html += '<div class="panel"><h2>Prossima mossa</h2><p class="muted tiny">Seleziona le stanze raggiungibili. Nessuna selezione = tutte le stanze.</p><div class="checkgrid">' +
     rooms.map(c => `<label><input type="checkbox" onchange="roomChange(${c},this.checked)" ${game.rooms.includes(c) ? 'checked' : ''}>${label(c)}</label>`).join('') +
-    '</div><p class="muted tiny">' + (r.exactStrategy ? 'Strategia calcolata esattamente' : 'Strategia stimata su ' + num(r.sampleCount) + ' distribuzioni campionate') + '; ipotesi di scelta casuale tra carte mostrabili.</p>';
-  if (r.solutions.length > 1 && r.tieCount > 1) html += `<p class="notice tiny">${r.tieCount} ipotesi equivalenti${r.exactStrategy ? '' : ' entro il margine di stima (±' + r.tieMargin.toLocaleString('it-IT') + ' bit)'}: tra queste è consigliata quella con più probabilità di vittoria diretta.</p>`;
+    '</div>' + blockAdvice(r, den) + '<p class="muted tiny">' + (r.exactStrategy ? 'Strategia calcolata esattamente' : 'Strategia stimata su ' + num(r.sampleCount) + ' distribuzioni campionate') + '; ipotesi di scelta casuale tra carte mostrabili.</p>';
+  if (r.solutions.length > 1 && r.tieCount > 1) html += `<p class="notice tiny">${r.tieCount} ipotesi equivalenti${r.exactStrategy ? '' : ' (le differenze sono sotto il margine di stima)'}: tra queste è consigliata quella con più probabilità di vittoria diretta.</p>`;
   if (r.solutions.length > 1) for (const [i, s] of r.strategy.entries())
-    html += `<div class="strategy"><small>${i === 0 ? 'MOSSA CONSIGLIATA' : s.tie ? 'Equivalente' : 'Alternativa'}</small><h3>${cardList(s.cards)}</h3><div class="row spread tiny"><span>Informazione: ${r.exactStrategy ? '' : '≈'}${s.gain.toFixed(2)} bit</span><span>Vittoria diretta: ${pct(s.win)}</span></div><button style="margin-top:7px" onclick="useMove(${s.cards.join(',')})">Usa ipotesi</button></div>`;
+    html += `<div class="strategy"><small>${i === 0 ? 'MOSSA CONSIGLIATA' : s.tie ? 'Equivalente' : 'Alternativa'}</small><h3>${cardList(s.cards)}</h3><div class="row spread tiny"><span>${s.gain < 0.005 ? 'Non riduce le combinazioni' : `Da ${r.solutions.length} a circa ${fmtCombos(after(r, s.gain))} combinazioni`}</span><span>Vittoria diretta: ${pct(s.win)}</span></div><button style="margin-top:7px" onclick="useMove(${s.cards.join(',')})">Usa ipotesi</button></div>`;
   html += '</div><div class="panel"><h2>Soluzioni più probabili</h2>' + r.solutions.slice(0, 10).map(s => `<div class="row spread turn"><span>${cardList(s.cards)}</span><b>${pct(s.weight / den)}</b></div>`).join('') + '</div>';
   const y = window.scrollY;
   d.innerHTML = html; d.classList.remove('updating');
@@ -189,13 +192,65 @@ function rivalsPanel(r) {
   if (!r.rivals?.length) return '';
   const start = Math.log2(D().sizes.reduce((a, b) => a * b, 1));
   const closeness = combos => Math.max(0, Math.min(1, 1 - Math.log2(Math.max(1, combos)) / start));
-  const fmt = c => (c < 1.5 ? '1' : c < 10 ? c.toLocaleString('it-IT', {maximumFractionDigits: 1}) : num(c));
   const rows = [{player: game.me, combos: r.solutions.length, me: true}, ...r.rivals].sort((a, b) => (a.eliminated - b.eliminated) || a.combos - b.combos);
   const tag = x => x.me ? '<span class="tag">tu</span>' : x.eliminated ? '<span class="tag">eliminato</span>'
     : x.know >= 0.5 || x.combos < 1.5 ? '<span class="tag hot">sa la soluzione?</span>'
     : x.combos <= 3 ? '<span class="tag hot">vicino</span>' : x.combos < r.solutions.length ? '<span class="tag warm">più avanti di te</span>' : '';
   return `<div class="panel"><h2>Chi è più vicino</h2><p class="muted tiny">Combinazioni ancora possibili per ciascuno. Per gli avversari è una stima: rifaccio il calcolo dal loro punto di vista, con le carte che hanno visto.</p>
-    ${rows.map(x => `<div class="prob rival${x.eliminated ? ' out' : ''}"><span>${pl(x.player)} ${tag(x)}</span><b style="text-align:right">${x.eliminated ? '—' : (x.me ? '' : '≈') + fmt(x.combos)}</b><div class="bar"><span style="width:${x.eliminated ? 0 : 100 * closeness(x.combos)}%"></span></div></div>`).join('')}</div>`;
+    ${rows.map(x => `<div class="prob rival${x.eliminated ? ' out' : ''}"><span>${pl(x.player)} ${tag(x)}</span><b style="text-align:right">${x.eliminated ? '—' : (x.me ? '' : '≈') + fmtCombos(x.combos)}</b><div class="bar"><span style="width:${x.eliminated ? 0 : 100 * closeness(x.combos)}%"></span></div></div>`).join('')}</div>`;
+}
+// Classic board: approximate room centres (columns, rows of the 24×25 board) and secret passages.
+const BOARD = {
+  pos: {'Cucina': [3, 4], 'Sala da ballo': [12, 5], 'Serra': [21, 3], 'Sala da pranzo': [4, 12], 'Sala da biliardo': [21, 10],
+    'Biblioteca': [20, 16], 'Salotto': [3, 21], 'Ingresso': [12, 21], 'Studio': [21, 22]},
+  passages: [['Cucina', 'Studio'], ['Salotto', 'Serra']],
+};
+// Steps between two rooms on the classic board (a secret passage costs one turn ≈ 7 steps); null for other boards.
+function roomDistance(a, b) {
+  const P = BOARD.pos;
+  if (!P[a] || !P[b]) return null;
+  const walk = (x, y) => Math.abs(P[x][0] - P[y][0]) + Math.abs(P[x][1] - P[y][1]);
+  let d = walk(a, b);
+  for (const [x, y] of BOARD.passages) for (const [u, v] of [[x, y], [y, x]]) if (u === a) d = Math.min(d, 7 + walk(v, b));
+  return a === b ? 0 : d;
+}
+// Naming a suspect moves that pawn into my room. When an opponent is close to the solution, naming his character
+// from a room far from the likely crime room keeps him from checking it there.
+const BLOCK_ROOM_MAX = 0.05;
+function blockAdvice(r, den) {
+  if (r.solutions.length === 1 || !r.moves) return '';
+  const lead = leadingRival(r);
+  if (!lead || !(lead.danger || lead.combos <= 3 || lead.ahead)) return '';
+  const deck = D(), suspect = game.pieces?.[lead.player] ?? -1;
+  if (suspect < 0) return '';
+  const roomP = c => r.envWeight[c] / den;
+  const allRooms = deck.cats[2].map((_, i) => deck.offsets[2] + i);
+  const target = allRooms.reduce((a, b) => (roomP(b) > roomP(a) ? b : a));
+  const known = roomP(target) >= 0.8;
+  // Expected distance from the crime room, weighted by how likely each room is; null when the board is not the classic one.
+  const expDist = c => { let d = 0; for (const t of allRooms) { const x = roomDistance(cardName(c), cardName(t)); if (x == null) return null; d += roomP(t) * x; } return d; };
+  const options = r.moves.filter(m => m.cards[0] === suspect && roomP(m.cards[2]) <= BLOCK_ROOM_MAX)
+    .map(m => ({...m, dist: expDist(m.cards[2])}));
+  const who = pl(lead.player);
+  const head = `<div class="strategy block"><small>ALLONTANA ${esc(playerName(lead.player)).toUpperCase()}</small>`;
+  if (!options.length) return head + `<p class="tiny">${who} è vicino alla soluzione, ma tra le stanze selezionate non ce n'è una sicuramente sbagliata dove portarlo.</p></div>`;
+  // Far from the likely crime room first (when the board is known), then the most informative.
+  options.sort((a, b) => (a.dist != null && b.dist != null ? Math.round(b.dist) - Math.round(a.dist) : 0) || b.gain - a.gain);
+  const m = options[0], loss = Math.max(0, r.bestGain - m.gain), room = label(m.cards[2]);
+  const crime = `${label(target)}${roomP(target) > 0.999 ? '' : ', ' + pct(roomP(target))}`;
+  const many = game.rooms.length > 1 && options.length > 1 ? ' tra quelle selezionate' : '';
+  const where = m.dist != null
+    ? (known ? `la più lontana dalla stanza del delitto (${crime})${many}` : `la più lontana dalle stanze più probabili del delitto${many}`)
+    : (known ? `lontano dalla stanza del delitto (${crime})` : 'una stanza che non è quella del delitto');
+  const cost = loss < 0.01 ? 'Ti fa scoprire quanto la mossa consigliata.'
+    : `Dopo la risposta ti restano in media circa ${fmtCombos(after(r, m.gain))} combinazioni, contro ${fmtCombos(after(r, r.bestGain))} con la mossa consigliata.`;
+  const pick = game.rooms.length ? '' : '<p class="muted tiny">Seleziona le stanze raggiungibili per sapere da dove farlo.</p>';
+  return head + `<h3>${cardList(m.cards)}</h3>
+    <p class="tiny">Nominando ${who}, la sua pedina viene spostata nella tua stanza: ${room}, ${where}. Al suo turno dovrà fare l'ipotesi da lì o camminare per tornare indietro.</p>
+    <p class="muted tiny">${cost} ${lead.know >= 0.5
+      ? `Attenzione: ${esc(playerName(lead.player))} probabilmente sa già la soluzione e può accusare da qualunque stanza; spostarlo serve solo se nella vostra edizione si accusa dalla stanza del delitto.`
+      : `Serve finché a ${esc(playerName(lead.player))} manca qualcosa: chi conosce già la soluzione può accusare da qualunque stanza.`}</p>${pick}
+    <button style="margin-top:7px" onclick="useMove(${m.cards.join(',')})">Usa ipotesi</button></div>`;
 }
 function roomChange(c, v) { game.rooms = v ? [...new Set([...game.rooms, c])] : game.rooms.filter(x => x !== c); calculate(true); }
 
