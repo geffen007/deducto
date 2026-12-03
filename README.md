@@ -19,6 +19,8 @@ Aprire http://localhost:8080. Per installazione PWA su telefono, pubblicare la c
 - Registrare anche le **accuse sbagliate** (la combinazione esce dalla busta) e le **carte viste per caso** (la carta diventa certa nella mano di quel giocatore).
 - Dopo l'ipotesi di un avversario l'app resta su Turno con il giocatore successivo già scelto; prima del proprio turno torna su Indagine con la mossa consigliata. "Ripeti una combinazione recente" riempie le tre carte con un tocco; "Usa ipotesi" apre il turno già su chi risponde.
 - In cima all'Indagine, il riquadro sull'accusa mostra la combinazione più probabile: "Accusa ora" se certa, "Puoi accusare" dal 90%, "Rischioso" dal 60%, altrimenti "Continua a indagare". Quando la soluzione diventa certa compare un avviso anche dalle altre schede.
+- "Chi è più vicino" stima quante combinazioni restano a ogni avversario: per alcune distribuzioni compatibili il motore ricalcola la partita dal suo punto di vista (sua mano, carte che gli sono state mostrate, eventi pubblici). Il consiglio sull'accusa ne tiene conto.
+- Quando devi mostrare una carta e ne hai più di una, l'app consiglia quella che chi chiede ha già visto, poi una già mostrata ad altri, poi una della categoria più numerosa.
 - Selezionare le stanze raggiungibili nel pannello Indagine; lasciare vuoto per tutte le stanze.
 - Usare il taccuino per vedere certezza, esclusioni, gruppi e probabilità.
 - Modificare o eliminare indizi dallo storico; esportare/importare JSON.

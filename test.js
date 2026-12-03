@@ -134,3 +134,13 @@ console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia 
   assert.throws(() => S({...demo, turns: [{type: 'seen', reply: 1, card: 13}]}), /tua carta/);
   console.log('OK: accuse sbagliate e carte viste confrontate con enumerazione completa.');
 }
+// Rivals: an opponent who asks the solution and gets no answer knows it; a wrong accusation eliminates.
+{
+  const {solve: S} = require('./engine');
+  const r = S({...demo, turns: [...demo.turns, {ask: 2, reply: -1, cards: [0, 6, 15], card: null}, {type: 'accuse', ask: 4, cards: [1, 7, 16]}]});
+  const peach = r.rivals.find(x => x.player === 2), plum = r.rivals.find(x => x.player === 4);
+  assert.equal(peach.know, 1); assert.ok(Math.abs(peach.combos - 1) < 1e-9);
+  assert.equal(plum.eliminated, true); assert.equal(plum.runs, 0);
+  assert.ok(r.rivals.every(x => x.eliminated || (x.combos >= 1 && x.know >= 0 && x.know <= 1)));
+  console.log('OK: stima degli avversari.');
+}
