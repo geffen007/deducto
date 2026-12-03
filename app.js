@@ -121,7 +121,9 @@ function applyResult(r) {
     }
     result = null;
   } else {
-    result = r.result;
+    const wasCertain = result?.solutions?.length === 1 || lastCertain;
+    result = r.result; lastCertain = result.solutions.length === 1;
+    if (lastCertain && !wasCertain && tab !== 'dashboard') toast(`Soluzione certa: ${cardList(result.solutions[0].cards)} · <button type="button" class="link" onclick="show('dashboard');window.scrollTo(0,0)">Accusa</button>`, 8000);
     const extra = game.turns.length - suggestions().length;
     $('status').textContent = suggestions().length + ' ipotesi' + (extra ? ' e ' + extra + (extra === 1 ? ' altro indizio' : ' altri indizi') : '') + ' · ' + num(result.total) + ' distribuzioni valide' + (storageOK ? '' : ' · Salvataggio locale non disponibile');
   }
@@ -135,7 +137,7 @@ function renderDashboard() {
   const r = result, den = r.totalW, deck = D();
   const known = deck.names.filter((_, c) => r.envCount[c] === r.total || r.ownCounts.some(x => x[c] === r.total)).length;
   let html = `<div class="grid"><div class="stat"><small>Carte certe</small><b>${known}/${deck.total}</b></div><div class="stat"><small>Soluzioni possibili</small><b>${r.solutions.length}</b></div></div>`;
-  if (r.solutions.length === 1) html += `<div class="panel winner"><div class="eyebrow">Soluzione certa</div><h2 class="yes">${cardList(r.solutions[0].cards)}</h2><p>Unica combinazione compatibile con gli indizi.</p></div>`;
+  html += accuseAdvice(r, den);
   html += '<div class="panel"><h2>Carte nella busta</h2><p class="muted tiny">' + (r.weighted ? 'Stime pesate dal comportamento; certezza basata sui vincoli.' : 'Probabilità esatte con distribuzioni compatibili equiprobabili.') + '</p>';
   for (let j = 0; j < 3; j++) {
     html += `<h3 class="gold" style="margin-top:15px">${['Colpevole', 'Arma', 'Stanza'][j]}</h3>`;
@@ -158,6 +160,21 @@ function renderDashboard() {
   d.innerHTML = html; d.classList.remove('updating');
   window.scrollTo(0, y);
 }
+// When to accuse: the chance that the most likely combination is right, with a plain-language verdict.
+const ACCUSE_SAFE = 0.9, ACCUSE_RISKY = 0.6;
+function accuseAdvice(r, den) {
+  const [best, second] = r.solutions, p = best.weight / den;
+  if (r.solutions.length === 1)
+    return `<div class="panel advice go"><div class="eyebrow">Accusa ora</div><h2 class="yes">${cardList(best.cards)}</h2><p>Soluzione certa: è l'unica combinazione compatibile con gli indizi.</p></div>`;
+  const [kind, eyebrow, text] = p >= ACCUSE_SAFE
+    ? ['go', 'Puoi accusare', `Sbagli circa una volta su ${Math.max(2, Math.round(1 / (1 - p)))}. Se nessuno è vicino alla soluzione, un altro turno può darti la certezza.`]
+    : p >= ACCUSE_RISKY
+      ? ['risky', 'Rischioso', 'Accusa solo se un avversario sta per arrivarci prima di te: un\'accusa sbagliata ti elimina.']
+      : ['wait', 'Continua a indagare', 'Troppa incertezza: un\'accusa ora sarebbe quasi una scommessa.'];
+  return `<div class="panel advice ${kind}"><div class="row spread nowrap"><div class="eyebrow">${eyebrow}</div><b class="big">${pct(p)}</b></div>
+    <h3>${cardList(best.cards)}</h3><div class="bar"><span style="width:${100 * p}%"></span></div>
+    <p class="tiny">${text}</p><p class="muted tiny">Seconda ipotesi: ${cardList(second.cards)} · ${pct(second.weight / den)}${r.weighted ? ' · stime pesate' : ''}</p></div>`;
+}
 function roomChange(c, v) { game.rooms = v ? [...new Set([...game.rooms, c])] : game.rooms.filter(x => x !== c); calculate(true); }
 
 // ---------- Events: suggestions, wrong accusations, cards seen ----------
@@ -171,7 +188,23 @@ function describe(t, html = true) {
 }
 
 // ---------- Recording a turn ----------
-function useMove(a, b, c) { recordDraft = {type: 'suggest', ask: game.me, reply: -1, cards: [a, b, c], card: null}; edit = -1; show('record'); }
+// From a suggested move: the cards are set, so the form opens on "who answers".
+function useMove(a, b, c) { recordDraft = {type: 'suggest', ask: game.me, reply: -1, cards: [a, b, c], card: null}; edit = -1; focusReply = true; show('record'); }
+let focusReply = false, toastTimer = 0, lastCertain = false;
+function toast(msg, ms = 3500) {
+  const e = $('toast'); e.innerHTML = msg; e.classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => e.classList.remove('on'), ms);
+}
+// Last distinct combinations asked, most recent first.
+function recentCombos(n = 4) {
+  const seen = new Set(), out = [];
+  for (let i = game.turns.length - 1; i >= 0 && out.length < n; i--) {
+    const t = game.turns[i];
+    if (!t.cards || seen.has(t.cards.join())) continue;
+    seen.add(t.cards.join()); out.push(t.cards);
+  }
+  return out;
+}
 function defaultRecord() {
   const last = suggestions().at(-1), o = D().offsets;
   return {type: 'suggest', ask: last ? (last.ask + 1) % game.players.length : game.me, reply: -1, cards: [o[0], o[1], o[2]], card: null};
@@ -183,6 +216,8 @@ function renderRecord() {
   const chip = (k, v, text, on, color) => `<button type="button" class="chip${on ? ' active' : ''}" data-k="${k}" data-v="${v}" aria-pressed="${on}">${color ? dot(text) : ''}${esc(text)}</button>`;
   const playerChips = (k, list, sel) => list.map(i => chip(k, i, playerName(i), i === sel, true)).join('');
   const cardChips = (j, k, sel, skip = () => false) => deck.cats[j].map((_, i) => { const c = deck.offsets[j] + i; return skip(c) ? '' : chip(k, c, cardName(c), sel === c, j === 0); }).join('');
+  const recent = recentCombos().filter(cs => cs.join() !== t.cards.join());
+  const recentHtml = recent.length ? `<label>Ripeti una combinazione recente</label><div class="chips">${recent.map(cs => `<button type="button" class="chip recent" data-combo="${cs.join(',')}">${cardList(cs)}</button>`).join('')}</div>` : '';
   const kinds = [['suggest', 'Ipotesi'], ['accuse', 'Accusa sbagliata'], ['seen', 'Carta vista']];
   let body = '', ready = true;
   if (t.type === 'suggest') {
@@ -197,12 +232,14 @@ function renderRecord() {
     if (t.reply >= 0) shownHtml = `<label>Carta mostrata${mustKnow ? '' : ' (se conosciuta)'}</label><div class="chips">${mustKnow ? '' : chip('card', -1, 'Sconosciuta', t.card == null)}${choices.map(c => chip('card', c, cardName(c), t.card === c, deck.catOf(c) === 0)).join('')}</div><p class="muted tiny">${!choices.length ? 'Nessuna carta compatibile: controlla chi ha risposto.' : mustKnow ? (t.reply === game.me ? 'Indica la carta che hai mostrato.' : 'Hai visto la carta: selezionala.') : 'Se non hai visto la carta, lascia “Sconosciuta”.'}</p>`;
     ready = !(mustKnow && t.card == null);
     body = `<label>Chi formula l'ipotesi?</label><div class="chips">${playerChips('ask', game.players.map((_, i) => i), t.ask)}</div>
+      ${recentHtml}
       ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips">${cardChips(j, 'c' + j, t.cards[j])}</div>`).join('')}
-      <label>Primo giocatore che risponde</label><div class="chips">${playerChips('reply', order, t.reply)}${chip('reply', -1, 'Nessuno', t.reply === -1)}</div>
+      <label id="replyLabel">Primo giocatore che risponde</label><div class="chips">${playerChips('reply', order, t.reply)}${chip('reply', -1, 'Nessuno', t.reply === -1)}</div>
       <p class="muted tiny">Non rispondono: ${skips.join(', ') || 'nessuno'}</p>${shownHtml}`;
   } else if (t.type === 'accuse') {
     body = `<p class="notice tiny">Un giocatore ha accusato e ha sbagliato: quella combinazione non è nella busta.</p>
       <label>Chi ha accusato?</label><div class="chips">${playerChips('ask', game.players.map((_, i) => i), t.ask)}</div>
+      ${recentHtml}
       ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips">${cardChips(j, 'c' + j, t.cards[j])}</div>`).join('')}`;
   } else {
     const opponents = game.players.map((_, i) => i).filter(i => i !== game.me);
@@ -213,10 +250,14 @@ function renderRecord() {
       <label>Di chi è la carta?</label><div class="chips">${playerChips('reply', opponents, t.reply)}</div>
       ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips">${cardChips(j, 'card', t.card, c => game.own.includes(c))}</div>`).join('')}`;
   }
+  const y = window.scrollY;
   d.innerHTML = `<div class="panel"><h2>${edit >= 0 ? 'Modifica evento #' + (edit + 1) : 'Registra'}</h2>
     <div class="seg" role="tablist">${kinds.map(([v, s]) => `<button type="button" role="tab" data-type="${v}" class="${t.type === v ? 'active' : ''}" aria-selected="${t.type === v}">${s}</button>`).join('')}</div>
     ${body}
-    <div class="row" style="margin-top:14px"><button class="primary" id="submitTurn" ${ready ? '' : 'disabled'}>${edit >= 0 ? 'Salva modifica' : 'Registra'}</button><button onclick="cancelRecord()">Annulla</button></div></div>`;
+ <div class="row submitbar"><button class="primary" id="submitTurn" ${ready ? '' : 'disabled'}>${edit >= 0 ? 'Salva modifica' : 'Registra'}</button><button onclick="cancelRecord()">Annulla</button></div></div>`;
+  window.scrollTo(0, y);
+  if (focusReply) { focusReply = false; $('replyLabel')?.scrollIntoView({block: 'start'}); window.scrollBy(0, -70); }
+  d.querySelectorAll('[data-combo]').forEach(b => b.onclick = () => { t.cards = b.dataset.combo.split(',').map(Number); t.card = null; renderRecord(); });
   d.querySelectorAll('[data-type]').forEach(b => b.onclick = () => { t.type = b.dataset.type; t.card = null; renderRecord(); });
   d.querySelectorAll('[data-k]').forEach(b => b.onclick = () => {
     const k = b.dataset.k, v = +b.dataset.v;
@@ -227,8 +268,18 @@ function renderRecord() {
     const turn = t.type === 'accuse' ? {type: 'accuse', ask: t.ask, cards: t.cards.slice()}
       : t.type === 'seen' ? {type: 'seen', reply: t.reply, card: t.card}
       : {ask: t.ask, reply: t.reply, cards: t.cards.slice(), card: t.reply < 0 ? null : t.card};
-    if (edit >= 0) game.turns[edit] = turn; else game.turns.push(turn);
-    edit = -1; recordDraft = null; calculate(); show('dashboard');
+    const editing = edit >= 0;
+    if (editing) game.turns[edit] = turn; else game.turns.push(turn);
+    edit = -1; recordDraft = null; calculate();
+    // A new suggestion by an opponent: stay here, ready for the next player. On my turn, show the recommended move.
+    const next = (t.ask + 1) % N;
+    if (!editing && t.type === 'suggest' && next !== game.me) {
+      show('record'); window.scrollTo(0, 0);
+      toast(`#${game.turns.length} registrato · ora tocca a ${pl(next)}`);
+    } else {
+      show('dashboard'); window.scrollTo(0, 0);
+      if (!editing) toast(t.type === 'suggest' ? `#${game.turns.length} registrato · tocca a te: ecco la mossa consigliata` : `#${game.turns.length} registrato`);
+    }
   };
 }
 function cancelRecord() { edit = -1; recordDraft = null; show('dashboard'); }
