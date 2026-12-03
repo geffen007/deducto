@@ -17,6 +17,8 @@ Aprire http://localhost:8080. Per installazione PWA su telefono, pubblicare la c
 - Configurazione in tre passi: toccare le pedine dei giocatori nell'ordine di gioco (↑ ↓ per correggerlo: gli eventi già registrati vengono riassegnati) e indicare la propria; scegliere gli altri personaggi fino a 6; selezionare le proprie carte. Le carte per giocatore sono calcolate in automatico. Armi e stanze si modificano in una sezione a parte.
 - Registrare l'ipotesi, il primo giocatore che risponde e la carta mostrata, solo se nota. L'app deduce chi ha passato. Se un turno è saltato, non inventarlo.
 - Registrare anche le **accuse sbagliate** (la combinazione esce dalla busta) e le **carte viste per caso** (la carta diventa certa nella mano di quel giocatore).
+- Dopo l'ipotesi di un avversario l'app resta su Turno con il giocatore successivo già scelto; prima del proprio turno torna su Indagine con la mossa consigliata. "Ripeti una combinazione recente" riempie le tre carte con un tocco; "Usa ipotesi" apre il turno già su chi risponde.
+- In cima all'Indagine, il riquadro sull'accusa mostra la combinazione più probabile: "Accusa ora" se certa, "Puoi accusare" dal 90%, "Rischioso" dal 60%, altrimenti "Continua a indagare". Quando la soluzione diventa certa compare un avviso anche dalle altre schede.
 - Selezionare le stanze raggiungibili nel pannello Indagine; lasciare vuoto per tutte le stanze.
 - Usare il taccuino per vedere certezza, esclusioni, gruppi e probabilità.
 - Modificare o eliminare indizi dallo storico; esportare/importare JSON.
