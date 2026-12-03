@@ -46,8 +46,27 @@ function solve(game) {
   const groups = Array.from({length: N}, () => []);
   const behavior = Array.from({length: N}, () => []);
   const shown = Array.from({length: N}, () => new Set());
+  // Excluded envelopes: wrong accusations say "the envelope is not this combination".
+  const excluded = [];
   turns.forEach((t, idx) => {
-    const {ask, reply, cards, card} = t, num = idx + 1;
+    const num = idx + 1, type = t.type || 'suggest';
+    if (type === 'seen') {
+      // A card seen by chance (a hand shown by mistake, a card dropped…): that player holds it.
+      const {reply: p, card} = t;
+      if (!Number.isInteger(p) || p < 0 || p >= N || !isCard(card)) fail('Evento ' + num + ' non valido.');
+      if (p === me) { if (!ownSet.has(card)) fail('Evento ' + num + ': la carta non è tua.'); }
+      else { if (ownSet.has(card)) fail('Evento ' + num + ': è una tua carta.'); required[p].add(card); }
+      return;
+    }
+    if (type === 'accuse') {
+      const {ask, cards} = t;
+      if (!Number.isInteger(ask) || ask < 0 || ask >= N || !Array.isArray(cards) || cards.length !== 3 || !cards.every((c, j) => isCard(c) && D.catOf(c) === j))
+        fail('Accusa ' + num + ' non valida.');
+      if (!cards.some(c => ownSet.has(c))) excluded.push(cards.slice());
+      return;
+    }
+    if (type !== 'suggest') fail('Evento ' + num + ' non valido.');
+    const {ask, reply, cards, card} = t;
     if (!Number.isInteger(ask) || ask < 0 || ask >= N || !Number.isInteger(reply) || reply < -1 || reply >= N || reply === ask ||
         !Array.isArray(cards) || cards.length !== 3 || !cards.every((c, j) => isCard(c) && D.catOf(c) === j))
       fail('Turno ' + num + ' non valido.');
@@ -128,15 +147,17 @@ function solve(game) {
   for (let id = 0; id < G; id++) startBits[(id / 30) | 0] |= 1 << (id % 30);
   const startCaps = opp.map(p => counts[p]);
   const startCode = startCaps.reduce((s, c, h) => s + c * capRadix[h], 0);
-  // layer i: {caps[], code[], env[], bits[], F: number[], edges: [state -> [holder, next, ...]]}
-  const layers = [{caps: [startCaps], code: [startCode], env: [0], bits: [startBits], F: [1], edges: []}];
-  if (!impossible) {
+  // Counts every deal with the given holders per card: forward layers, backward counts B and the total.
+  const run = hs => {
+    // layer i: {caps[], code[], env[], bits[], F: number[], edges: [state -> [holder, next, ...]]}
+    const layers = [{caps: [startCaps], code: [startCode], env: [0], bits: [startBits], F: [1], edges: []}];
+    if (impossible || hs.some(h => !h.length)) return {layers, B: null, total: 0};
     for (let i = 0; i < L; i++) {
       const cur = layers[i], k = D.catOf(unknown[i]), flag = 1 << k;
       const next = {caps: [], code: [], env: [], bits: [], F: [], edges: []}, index = new Map();
       for (let s = 0; s < cur.F.length; s++) {
         const out = [];
-        for (const h of holders[i]) {
+        for (const h of hs[i]) {
           let caps = cur.caps[s], code = cur.code[s], env = cur.env[s], bits = cur.bits[s];
           if (h === ENV) { if (env & flag) continue; env |= flag; }
           else {
@@ -159,40 +180,52 @@ function solve(game) {
         cur.edges.push(out);
       }
       layers.push(next);
-      if (!next.F.length) break;
+      if (!next.F.length) return {layers, B: null, total: 0};
     }
-  }
-  const complete = layers.length === L + 1;
-  const last = layers[layers.length - 1];
-  const total = complete ? last.F.reduce((a, b) => a + b, 0) : 0;
-  if (!total) { if (game.countOnly) return {total: 0}; throw conflictError(game); }
+    const last = layers[L];
+    const B = new Array(L + 1);
+    B[L] = new Array(last.F.length).fill(1);
+    for (let i = L - 1; i >= 0; i--) {
+      const cur = layers[i], b = new Array(cur.F.length).fill(0);
+      for (let s = 0; s < cur.F.length; s++) { const e = cur.edges[s]; let v = 0; for (let x = 0; x < e.length; x += 2) v += B[i + 1][e[x + 1]]; b[s] = v; }
+      B[i] = b;
+    }
+    return {layers, B, total: B[0][0]};
+  };
+  // Marginals of a run: for every card, the number of deals that put it in the envelope / in each opponent's hand.
+  const marginals = ({layers, B}, envCount, ownCounts, sign) => {
+    for (let i = 0; i < L; i++) {
+      const cur = layers[i], c = unknown[i];
+      for (let s = 0; s < cur.F.length; s++) {
+        const e = cur.edges[s], f = sign * cur.F[s];
+        for (let x = 0; x < e.length; x += 2) {
+          const m = f * B[i + 1][e[x + 1]];
+          if (e[x] === ENV) envCount[c] += m; else ownCounts[opp[e[x]]][c] += m;
+        }
+      }
+    }
+  };
+  // Each excluded envelope is counted by forcing its three cards into the envelope, then subtracted.
+  const combos = [...new Map(excluded.map(x => [x.join(','), x])).values()];
+  const forcedHolders = combo => unknown.map((c, i) => holders[i].filter(h => (c === combo[D.catOf(c)]) === (h === ENV)));
+  const main = run(holders);
+  const forced = main.total ? combos.map(x => run(forcedHolders(x))).filter(r => r.total) : [];
+  const total = main.total - forced.reduce((a, r) => a + r.total, 0);
+  if (!(total > 0.5)) { if (game.countOnly) return {total: 0}; throw conflictError(game); }
   if (game.countOnly) return {total};
-
-  // ---- Backward pass ----
-  const B = new Array(L + 1);
-  B[L] = new Array(last.F.length).fill(1);
-  for (let i = L - 1; i >= 0; i--) {
-    const cur = layers[i], b = new Array(cur.F.length).fill(0);
-    for (let s = 0; s < cur.F.length; s++) { const e = cur.edges[s]; let v = 0; for (let x = 0; x < e.length; x += 2) v += B[i + 1][e[x + 1]]; b[s] = v; }
-    B[i] = b;
-  }
+  const {layers, B} = main;
 
   // ---- Marginals: who holds each card ----
   const envCount = new Array(T).fill(0);
   const ownCounts = Array.from({length: N}, () => new Array(T).fill(0));
-  for (let i = 0; i < L; i++) {
-    const cur = layers[i], c = unknown[i];
-    for (let s = 0; s < cur.F.length; s++) {
-      const e = cur.edges[s], f = cur.F[s];
-      for (let x = 0; x < e.length; x += 2) {
-        const m = f * B[i + 1][e[x + 1]];
-        if (e[x] === ENV) envCount[c] += m; else ownCounts[opp[e[x]]][c] += m;
-      }
-    }
-  }
+  marginals(main, envCount, ownCounts, 1);
+  for (const r of forced) marginals(r, envCount, ownCounts, -1);
   for (const c of own) ownCounts[me][c] = total;
   // Floating point: a card is certain exactly when every other holder received no mass at all.
+  const tiny = total * 1e-9;
   for (let c = 0; c < T; c++) {
+    if (Math.abs(envCount[c]) <= tiny) envCount[c] = 0;
+    for (const r of ownCounts) if (Math.abs(r[c]) <= tiny) r[c] = 0;
     const masses = [envCount[c], ...ownCounts.map(r => r[c])], nz = masses.filter(m => m > 0);
     if (nz.length === 1) { if (envCount[c] > 0) envCount[c] = total; else ownCounts.forEach(r => { if (r[c] > 0) r[c] = total; }); }
   }
@@ -219,6 +252,9 @@ function solve(game) {
       vec = nextVec;
     }
   }
+  const envIndex = cards => (cards[0] * SW + (cards[1] - D.offsets[1])) * SR + (cards[2] - D.offsets[2]);
+  const excludedIds = new Set(combos.map(envIndex));
+  for (const id of excludedIds) joint[id] = 0;
   const E = [];
   for (let j = 0; j < V; j++) for (let r = 0; r < SR; r++) {
     const m = joint[j * SR + r];
@@ -231,7 +267,7 @@ function solve(game) {
   const allRooms = [...Array(SR).keys()].map(r => D.offsets[2] + r);
   const rooms = (game.rooms || []).filter(c => allRooms.includes(c));
   const candidateRooms = rooms.length ? rooms : allRooms;
-  const exact = total * candidateRooms.length <= (game.exactBudget ?? EXACT_BUDGET);
+  const exact = main.total * candidateRooms.length <= (game.exactBudget ?? EXACT_BUDGET);
   const samples = [];
   const owner = new Array(T).fill(-1);
   for (const c of own) owner[c] = me;
@@ -246,7 +282,7 @@ function solve(game) {
   const record = () => samples.push({owner: owner.slice(), env: envId(), weight: behaviorWeight()});
   if (exact) {
     const walk = (i, s) => {
-      if (i === L) { record(); return; }
+      if (i === L) { if (!excludedIds.has(envId())) record(); return; }
       const e = layers[i].edges[s];
       for (let x = 0; x < e.length; x += 2) {
         if (!B[i + 1][e[x + 1]]) continue;
@@ -257,7 +293,9 @@ function solve(game) {
     };
     walk(0, 0);
   } else {
-    for (let n = 0, count = game.samples ?? SAMPLES; n < count; n++) {
+    // Backward sampling is exact for the unrestricted deals; excluded envelopes are rejected.
+    const count = game.samples ?? SAMPLES;
+    for (let tries = 0; samples.length < count && tries < count * 200; tries++) {
       let s = 0;
       for (let i = 0; i < L; i++) {
         const e = layers[i].edges[s];
@@ -267,7 +305,7 @@ function solve(game) {
         owner[unknown[i]] = e[pick] === ENV ? -1 : opp[e[pick]];
         s = e[pick + 1];
       }
-      record();
+      if (!excludedIds.has(envId())) record();
       for (const c of unknown) owner[c] = -1;
     }
   }
@@ -284,7 +322,7 @@ function solve(game) {
       const sum = envWeight[c] + opp.reduce((a, p) => a + ownWeights[p][c], 0);
       envWeight[c] *= total / sum; for (const p of opp) ownWeights[p][c] *= total / sum;
     }
-    for (const sol of E) { const id = (sol.cards[0] * SW + (sol.cards[1] - D.offsets[1])) * SR + (sol.cards[2] - D.offsets[2]); sol.weight = sol.count * ratio(s => s.env === id); }
+    for (const sol of E) { const id = envIndex(sol.cards); sol.weight = sol.count * ratio(s => s.env === id); }
     const sw = E.reduce((a, s) => a + s.weight, 0);
     for (const sol of E) sol.weight *= total / sw;
   }

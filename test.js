@@ -68,3 +68,69 @@ console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia 
   assert.throws(() => S({players: ['a', 'b', 'c'], me: 0, counts: [6, 6, 6], own: [0, 1, 2, 6, 7, 12], turns: [], deck: {suspects: ['a', 'b', 'c', 'd', 'e', 'f'], weapons: Array(7).fill('w'), rooms: Array(9).fill('r')}}), /19 carte distribuite/);
   console.log('OK: mazzi non classici confrontati con enumerazione completa.');
 }
+// Wrong accusations and cards seen by chance, compared with brute force.
+{
+  const {solve: S} = require('./engine');
+  const rng = seed => () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  for (const [sizes, N, seed] of [[[3, 3, 4], 3, 11], [[3, 4, 4], 4, 12], [[4, 3, 4], 3, 13]]) {
+    const r = rng(seed), T = sizes[0] + sizes[1] + sizes[2], off = [0, sizes[0], sizes[0] + sizes[1]];
+    const deck = {suspects: Array.from({length: sizes[0]}, (_, i) => 's' + i), weapons: Array.from({length: sizes[1]}, (_, i) => 'w' + i), rooms: Array.from({length: sizes[2]}, (_, i) => 'r' + i)};
+    const env = [0, 1, 2].map(k => off[k] + Math.floor(r() * sizes[k]));
+    const rest = [...Array(T).keys()].filter(c => !env.includes(c));
+    for (let i = rest.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [rest[i], rest[j]] = [rest[j], rest[i]]; }
+    const counts = Array.from({length: N}, (_, i) => Math.floor(rest.length / N) + (i < rest.length % N ? 1 : 0));
+    const hands = []; let o = 0; for (const c of counts) { hands.push(rest.slice(o, o + c)); o += c; }
+    const turns = [];
+    for (let t = 0; t < 4; t++) {
+      const ask = t % N, cards = [0, 1, 2].map(k => off[k] + Math.floor(r() * sizes[k]));
+      let reply = -1;
+      for (let k = 1; k < N; k++) { const p = (ask + k) % N; if (cards.some(c => hands[p].includes(c))) { reply = p; break; } }
+      turns.push({ask, reply, cards, card: null});
+    }
+    // Two wrong accusations among cards I do not hold, and one card seen in player 1's hand.
+    let added = 0;
+    while (added < 2) {
+      const cards = [0, 1, 2].map(k => off[k] + Math.floor(r() * sizes[k]));
+      if (cards.join() === env.join() || cards.some(c => hands[0].includes(c))) continue;
+      turns.push({type: 'accuse', ask: 1 + added % (N - 1), cards}); added++;
+    }
+    turns.push({type: 'seen', reply: 1, card: hands[1][0]});
+    const game = {players: Array.from({length: N}, (_, i) => 'P' + i), me: 0, counts, own: hands[0], turns, deck};
+    const unknown = [...Array(T).keys()].filter(c => !hands[0].includes(c)), owner = new Array(T).fill(-1);
+    for (const c of hands[0]) owner[c] = 0;
+    let total = 0; const envCount = new Array(T).fill(0), own1 = new Array(T).fill(0);
+    const ok = () => {
+      const e = unknown.filter(c => owner[c] === -1);
+      if ([0, 1, 2].some(k => e.filter(c => c >= off[k] && c < (k < 2 ? off[k + 1] : T)).length !== 1)) return false;
+      for (const t of turns) {
+        if (t.type === 'accuse') { if (t.cards.every(c => owner[c] === -1)) return false; continue; }
+        if (t.type === 'seen') { if (owner[t.card] !== t.reply) return false; continue; }
+        for (let k = 1; k < N; k++) { const p = (t.ask + k) % N; if (p === t.reply) break; if (t.cards.some(c => owner[c] === p)) return false; }
+        if (t.reply >= 0 && !t.cards.some(c => owner[c] === t.reply)) return false;
+      }
+      return true;
+    };
+    const left = counts.slice();
+    (function go(i) {
+      if (i === unknown.length) { if (ok()) { total++; for (let c = 0; c < T; c++) { if (owner[c] === -1) envCount[c]++; if (owner[c] === 1) own1[c]++; } } return; }
+      const c = unknown[i];
+      for (let p = 1; p < N; p++) if (left[p]) { left[p]--; owner[c] = p; go(i + 1); left[p]++; }
+      owner[c] = -1; go(i + 1);
+    })(0);
+    for (const opts of [{}, {exactBudget: 0, samples: 3000}]) {
+      const res = S({...game, ...opts});
+      assert.equal(res.total, total, 'totale con accuse ' + sizes);
+      for (let c = 0; c < T; c++) {
+        assert.ok(Math.abs(res.envCount[c] - envCount[c]) < 1e-6, 'busta carta ' + c);
+        assert.ok(Math.abs(res.ownCounts[1][c] - own1[c]) < 1e-6, 'mano P1 carta ' + c);
+      }
+      for (const t of turns.filter(t => t.type === 'accuse')) assert.ok(!res.solutions.some(s => s.cards.join() === t.cards.join()), 'accusa esclusa');
+      assert.equal(res.ownCounts[1][hands[1][0]], res.total, 'carta vista certa');
+    }
+  }
+  // Accusing the only remaining solution is a contradiction pointing at that event.
+  const demoGame = {...demo, turns: [...demo.turns, {type: 'accuse', ask: 1, cards: [0, 6, 15]}]};
+  assert.throws(() => S(demoGame), e => e.turn === demo.turns.length + 1);
+  assert.throws(() => S({...demo, turns: [{type: 'seen', reply: 1, card: 13}]}), /tua carta/);
+  console.log('OK: accuse sbagliate e carte viste confrontate con enumerazione completa.');
+}
