@@ -138,6 +138,7 @@ function renderDashboard() {
   const known = deck.names.filter((_, c) => r.envCount[c] === r.total || r.ownCounts.some(x => x[c] === r.total)).length;
   let html = `<div class="grid"><div class="stat"><small>Carte certe</small><b>${known}/${deck.total}</b></div><div class="stat"><small>Soluzioni possibili</small><b>${r.solutions.length}</b></div></div>`;
   html += accuseAdvice(r, den);
+  if (r.solutions.length > 1) html += rivalsPanel(r);
   html += '<div class="panel"><h2>Carte nella busta</h2><p class="muted tiny">' + (r.weighted ? 'Stime pesate dal comportamento; certezza basata sui vincoli.' : 'Probabilità esatte con distribuzioni compatibili equiprobabili.') + '</p>';
   for (let j = 0; j < 3; j++) {
     html += `<h3 class="gold" style="margin-top:15px">${['Colpevole', 'Arma', 'Stanza'][j]}</h3>`;
@@ -162,23 +163,44 @@ function renderDashboard() {
 }
 // When to accuse: the chance that the most likely combination is right, with a plain-language verdict.
 const ACCUSE_SAFE = 0.9, ACCUSE_RISKY = 0.6;
+// The opponent closest to the solution, and whether he may be about to win.
+function leadingRival(r) {
+  const active = (r.rivals || []).filter(x => !x.eliminated && x.combos != null).sort((a, b) => a.combos - b.combos);
+  const lead = active[0];
+  return lead ? {...lead, danger: lead.know >= 0.5 || lead.combos <= 2, ahead: lead.combos < r.solutions.length} : null;
+}
 function accuseAdvice(r, den) {
-  const [best, second] = r.solutions, p = best.weight / den;
+  const [best, second] = r.solutions, p = best.weight / den, lead = leadingRival(r);
   if (r.solutions.length === 1)
     return `<div class="panel advice go"><div class="eyebrow">Accusa ora</div><h2 class="yes">${cardList(best.cards)}</h2><p>Soluzione certa: è l'unica combinazione compatibile con gli indizi.</p></div>`;
+  const who = lead ? pl(lead.player) : '';
   const [kind, eyebrow, text] = p >= ACCUSE_SAFE
-    ? ['go', 'Puoi accusare', `Sbagli circa una volta su ${Math.max(2, Math.round(1 / (1 - p)))}. Se nessuno è vicino alla soluzione, un altro turno può darti la certezza.`]
+    ? ['go', 'Puoi accusare', `Sbagli circa una volta su ${Math.max(2, Math.round(1 / (1 - p)))}. ` + (lead?.danger ? `${who} potrebbe già sapere la soluzione: non aspettare.` : 'Nessun avversario sembra vicino: un altro turno può darti la certezza.')]
     : p >= ACCUSE_RISKY
-      ? ['risky', 'Rischioso', 'Accusa solo se un avversario sta per arrivarci prima di te: un\'accusa sbagliata ti elimina.']
-      : ['wait', 'Continua a indagare', 'Troppa incertezza: un\'accusa ora sarebbe quasi una scommessa.'];
+      ? (lead?.danger ? ['risky', 'Valuta di rischiare', `${who} potrebbe arrivarci prima di te. Un'accusa sbagliata ti elimina, ma aspettare può farti perdere.`]
+        : ['risky', 'Rischioso', 'Nessun avversario sembra vicino: meglio un altro turno, perché un\'accusa sbagliata ti elimina.'])
+      : ['wait', 'Continua a indagare', 'Troppa incertezza: un\'accusa ora sarebbe quasi una scommessa.' + (lead?.danger ? ` Attenzione: ${who} potrebbe essere vicino.` : '')];
   return `<div class="panel advice ${kind}"><div class="row spread nowrap"><div class="eyebrow">${eyebrow}</div><b class="big">${pct(p)}</b></div>
     <h3>${cardList(best.cards)}</h3><div class="bar"><span style="width:${100 * p}%"></span></div>
     <p class="tiny">${text}</p><p class="muted tiny">Seconda ipotesi: ${cardList(second.cards)} · ${pct(second.weight / den)}${r.weighted ? ' · stime pesate' : ''}</p></div>`;
 }
+// How many envelopes each player can still not exclude: me exactly, opponents estimated from their point of view.
+function rivalsPanel(r) {
+  if (!r.rivals?.length) return '';
+  const start = Math.log2(D().sizes.reduce((a, b) => a * b, 1));
+  const closeness = combos => Math.max(0, Math.min(1, 1 - Math.log2(Math.max(1, combos)) / start));
+  const fmt = c => (c < 1.5 ? '1' : c < 10 ? c.toLocaleString('it-IT', {maximumFractionDigits: 1}) : num(c));
+  const rows = [{player: game.me, combos: r.solutions.length, me: true}, ...r.rivals].sort((a, b) => (a.eliminated - b.eliminated) || a.combos - b.combos);
+  const tag = x => x.me ? '<span class="tag">tu</span>' : x.eliminated ? '<span class="tag">eliminato</span>'
+    : x.know >= 0.5 || x.combos < 1.5 ? '<span class="tag hot">sa la soluzione?</span>'
+    : x.combos <= 3 ? '<span class="tag hot">vicino</span>' : x.combos < r.solutions.length ? '<span class="tag warm">più avanti di te</span>' : '';
+  return `<div class="panel"><h2>Chi è più vicino</h2><p class="muted tiny">Combinazioni ancora possibili per ciascuno. Per gli avversari è una stima: rifaccio il calcolo dal loro punto di vista, con le carte che hanno visto.</p>
+    ${rows.map(x => `<div class="prob rival${x.eliminated ? ' out' : ''}"><span>${pl(x.player)} ${tag(x)}</span><b style="text-align:right">${x.eliminated ? '—' : (x.me ? '' : '≈') + fmt(x.combos)}</b><div class="bar"><span style="width:${x.eliminated ? 0 : 100 * closeness(x.combos)}%"></span></div></div>`).join('')}</div>`;
+}
 function roomChange(c, v) { game.rooms = v ? [...new Set([...game.rooms, c])] : game.rooms.filter(x => x !== c); calculate(true); }
 
 // ---------- Events: suggestions, wrong accusations, cards seen ----------
-const typeOf = t => t.type || 'suggest';
+// typeOf comes from engine.js.
 const suggestions = () => game.turns.filter(t => typeOf(t) === 'suggest');
 function describe(t, html = true) {
   const P = html ? pl : p => playerName(p), C = html ? cardList : cs => cs.map(cardName).join(' · '), L = html ? label : cardName;
@@ -229,7 +251,8 @@ function renderRecord() {
     if (mustKnow && t.card == null && choices.length === 1) t.card = choices[0];
     const skips = []; for (const p of order) { if (p === t.reply) break; skips.push(pl(p)); }
     let shownHtml = '';
-    if (t.reply >= 0) shownHtml = `<label>Carta mostrata${mustKnow ? '' : ' (se conosciuta)'}</label><div class="chips">${mustKnow ? '' : chip('card', -1, 'Sconosciuta', t.card == null)}${choices.map(c => chip('card', c, cardName(c), t.card === c, deck.catOf(c) === 0)).join('')}</div><p class="muted tiny">${!choices.length ? 'Nessuna carta compatibile: controlla chi ha risposto.' : mustKnow ? (t.reply === game.me ? 'Indica la carta che hai mostrato.' : 'Hai visto la carta: selezionala.') : 'Se non hai visto la carta, lascia “Sconosciuta”.'}</p>`;
+    const tip = t.reply === game.me ? showAdvice(t.ask, choices, edit) : null;
+    if (t.reply >= 0) shownHtml = `<label>Carta mostrata${mustKnow ? '' : ' (se conosciuta)'}</label>${tip ? `<p class="notice tiny">Consiglio: mostra <b>${label(tip.card)}</b>. ${tip.why}</p>` : ''}<div class="chips">${mustKnow ? '' : chip('card', -1, 'Sconosciuta', t.card == null)}${choices.map(c => chip('card', c, (tip?.card === c ? '★ ' : '') + cardName(c), t.card === c, deck.catOf(c) === 0)).join('')}</div><p class="muted tiny">${!choices.length ? 'Nessuna carta compatibile: controlla chi ha risposto.' : mustKnow ? (t.reply === game.me ? 'Indica la carta che hai mostrato.' : 'Hai visto la carta: selezionala.') : 'Se non hai visto la carta, lascia “Sconosciuta”.'}</p>`;
     ready = !(mustKnow && t.card == null);
     body = `<label>Chi formula l'ipotesi?</label><div class="chips">${playerChips('ask', game.players.map((_, i) => i), t.ask)}</div>
       ${recentHtml}
@@ -281,6 +304,21 @@ function renderRecord() {
       if (!editing) toast(t.type === 'suggest' ? `#${game.turns.length} registrato · tocca a te: ecco la mossa consigliata` : `#${game.turns.length} registrato`);
     }
   };
+}
+// Which of my cards to show: one the asker has already seen reveals nothing new; otherwise one already shown to others
+// keeps the rest of my hand secret; otherwise a card from the largest category says the least.
+function showAdvice(asker, choices, skip = -1) {
+  if (choices.length < 2) return null;
+  const seenBy = new Map(choices.map(c => [c, new Set()]));
+  game.turns.forEach((t, i) => { if (i !== skip && typeOf(t) === 'suggest' && t.reply === game.me && seenBy.has(t.card)) seenBy.get(t.card).add(t.ask); });
+  const deck = D(), size = c => deck.sizes[deck.catOf(c)];
+  const score = c => (seenBy.get(c).has(asker) ? 1000 : 0) + seenBy.get(c).size * 10 + size(c);
+  const card = [...choices].sort((a, b) => score(b) - score(a))[0], who = seenBy.get(card);
+  const why = who.has(asker) ? `${pl(asker)} l'ha già vista: non gli dai informazioni nuove.`
+    : who.size ? `L'hai già mostrata a ${[...who].map(pl).join(', ')}: così le altre tue carte restano segrete.`
+    : size(card) > Math.min(...choices.map(size)) ? `Ci sono più ${CATEGORY_TITLES[deck.catOf(card)].toLowerCase()} che carte delle altre categorie: rivela meno.`
+    : 'Nessuna è mai stata mostrata: va bene una qualsiasi.';
+  return {card, why};
 }
 function cancelRecord() { edit = -1; recordDraft = null; show('dashboard'); }
 

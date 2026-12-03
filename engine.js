@@ -17,6 +17,7 @@ const CLASSIC_DECK = {
 const CATEGORIES = [CLASSIC_DECK.suspects, CLASSIC_DECK.weapons, CLASSIC_DECK.rooms];
 const CARDS = CATEGORIES.flat();
 const MAX_PLAYERS = 6;
+const typeOf = t => t.type || 'suggest';
 
 // Card layout of a game: indices are contiguous per category (suspects, then weapons, then rooms).
 function deckInfo(game) {
@@ -260,6 +261,7 @@ function solve(game) {
     const m = joint[j * SR + r];
     if (m > 0) E.push({cards: [Math.floor(j / SW), D.offsets[1] + (j % SW), D.offsets[2] + r], count: m, weight: m});
   }
+  if (game.envOnly) return {total, solutions: E.length};
 
   // ---- Posterior samples (all distributions when few) ----
   let seed = game.seed ?? 123456789;
@@ -329,6 +331,45 @@ function solve(game) {
   const sum = samples.reduce((a, s) => a + s.weight, 0);
   for (const s of samples) s.weight /= sum;
 
+  // ---- Rivals: how close each opponent is to the solution ----
+  // For a few deals drawn from the posterior, the engine is run from each opponent's point of view: his hand, the cards
+  // shown to him (drawn when the responder had several), and every public event. The number of envelopes he cannot
+  // exclude measures how close he is. It assumes he deduces as well as this app does.
+  const rivals = (() => {
+    if (game.rivals === false) return [];
+    const RUNS = game.rivalRuns ?? 20;
+    const out = opp.map(p => turns.some(t => typeOf(t) === 'accuse' && t.ask === p));
+    const stats = opp.map(() => ({know: 0, logs: 0, runs: 0}));
+    const FIRST = Math.min(6, RUNS), FAR = 20;
+    for (let n = 0; n < RUNS; n++) {
+      // Nobody is close after a first round: more precision would not change the advice.
+      if (n === FIRST && stats.every((st, h) => out[h] || !st.runs || Math.pow(2, st.logs / st.runs) > FAR)) break;
+      let r = rand(), pick = 0;
+      while (pick < samples.length - 1 && (r -= samples[pick].weight) > 0) pick++;
+      const o = samples[pick].owner;
+      opp.forEach((p, h) => {
+        if (out[h]) return;
+        const view = turns.filter(t => typeOf(t) !== 'seen').map(t => {
+          if (typeOf(t) !== 'suggest') return t;
+          let card = null;
+          if (t.ask === p && t.reply >= 0) {
+            if (t.reply === me) card = t.card;
+            else { const m = t.cards.filter(c => o[c] === t.reply); card = m[Math.floor(rand() * m.length)]; }
+          }
+          return {ask: t.ask, reply: t.reply, cards: t.cards, card};
+        });
+        const hand = [];
+        for (let c = 0; c < T; c++) if (o[c] === p) hand.push(c);
+        try {
+          const v = solve({players, me: p, own: hand, counts, turns: view, deck: game.deck, envOnly: true});
+          stats[h].runs++; stats[h].logs += Math.log2(v.solutions); if (v.solutions === 1) stats[h].know++;
+        } catch (e) { /* a drawn view can be inconsistent only through floating point; skip it */ }
+      });
+    }
+    return opp.map((p, h) => ({player: p, eliminated: out[h], runs: stats[h].runs,
+      know: stats[h].runs ? stats[h].know / stats[h].runs : 0, combos: stats[h].runs ? Math.pow(2, stats[h].logs / stats[h].runs) : null}));
+  })();
+
   // ---- Strategy: expected entropy reduction of the solution for each suggestion I can make ----
   const ENVS = SS * SW * SR, NS = samples.length;
   const dist = new Uint8Array(NS * T), inEnv = new Uint8Array(NS * T), envOf = new Uint32Array(NS), wOf = new Float64Array(NS);
@@ -378,7 +419,7 @@ function solve(game) {
   return {
     total, totalW: total, solutions: E.sort((a, b) => b.weight - a.weight), envCount, envWeight, ownCounts, ownWeights,
     groups: groups.map(g => g.map(x => ({num: x.num, cards: x.cards}))), shown: shown.map(s => [...s]),
-    strategy: strategy.slice(0, 8), tieCount, tieMargin: margin, sampleCount: samples.length, exactStrategy: exact, weighted,
+    rivals, strategy: strategy.slice(0, 8), tieCount, tieMargin: margin, sampleCount: samples.length, exactStrategy: exact, weighted,
   };
 }
 
