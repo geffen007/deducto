@@ -144,3 +144,13 @@ console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia 
   assert.ok(r.rivals.every(x => x.eliminated || (x.combos >= 1 && x.know >= 0 && x.know <= 1)));
   console.log('OK: stima degli avversari.');
 }
+// Moves per suspect and room: the best weapon for each pair, consistent with the overall strategy.
+{
+  const {solve: S} = require('./engine');
+  const r = S({...demo, rivals: false});
+  const D = require('./engine').deckInfo(demo);
+  assert.ok(r.moves.length <= D.sizes[0] * D.sizes[2]);
+  assert.ok(Math.abs(r.bestGain - Math.max(...r.moves.map(m => m.gain))) < 1e-9);
+  for (const m of r.moves) assert.ok(m.gain <= r.bestGain + 1e-9 && m.cards[1] >= D.offsets[1] && m.cards[1] < D.offsets[2]);
+  console.log('OK: mosse per personaggio e stanza.');
+}

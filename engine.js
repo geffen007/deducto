@@ -410,6 +410,9 @@ function solve(game) {
     strategy.push({cards: q, gain: Math.max(0, H - conditional), win});
   }
   strategy.sort((a, b) => b.gain - a.gain || b.win - a.win);
+  // Best weapon for every suspect and room: lets the interface weigh other goals (e.g. moving an opponent's pawn).
+  const bySuspectRoom = new Map();
+  for (const s of strategy) { const k = s.cards[0] + ',' + s.cards[2]; if (!bySuspectRoom.has(k)) bySuspectRoom.set(k, s); }
   // Among moves that are equivalent within the estimation error, prefer the one most likely to win outright.
   const bestGain = strategy[0]?.gain ?? 0, margin = exact ? 1e-9 : TIE_MARGIN;
   for (const s of strategy) s.tie = bestGain - s.gain <= margin;
@@ -419,7 +422,7 @@ function solve(game) {
   return {
     total, totalW: total, solutions: E.sort((a, b) => b.weight - a.weight), envCount, envWeight, ownCounts, ownWeights,
     groups: groups.map(g => g.map(x => ({num: x.num, cards: x.cards}))), shown: shown.map(s => [...s]),
-    rivals, strategy: strategy.slice(0, 8), tieCount, tieMargin: margin, sampleCount: samples.length, exactStrategy: exact, weighted,
+    rivals, strategy: strategy.slice(0, 8), moves: [...bySuspectRoom.values()], bestGain, tieCount, tieMargin: margin, sampleCount: samples.length, exactStrategy: exact, weighted,
   };
 }
 
