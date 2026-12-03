@@ -9,6 +9,14 @@ const STORAGE_KEY = 'deducto-v1';
 // Characters that can appear in the different editions; a game always uses 6 of them.
 const SUSPECT_CATALOG = ['Scarlett', 'Plum', 'Peacock', 'Mustard', 'Green', 'Orchid', 'White', 'Rose', 'Peach', 'Brunette', 'Azure', 'Grey', 'Rusty', 'Sherlock', 'Watson', 'Moriarty', 'Adler', 'Meadow-Brook'];
 const SUSPECTS = 6;
+// Colours of the character cards, as in the game.
+const SUSPECT_COLORS = {
+  Scarlett: '#d32f2f', Plum: '#9c27b0', Peacock: '#1e63d6', Mustard: '#e0a020', Green: '#2e9e44', Orchid: '#e0368f',
+  White: '#e8e8e8', Rose: '#c2185b', Peach: '#ee7046', Brunette: '#7a5232', Azure: '#2347e0', Grey: '#8a8f96',
+  Rusty: '#c0612b', Sherlock: '#b07a3c', Watson: '#6f9a34', Moriarty: '#4d4d55', Adler: '#16a7a0', 'Meadow-Brook': '#2bb3e6',
+};
+const colorOf = name => SUSPECT_COLORS[name] || '#e4b46c';
+const dot = name => `<span class="dot" style="--c:${colorOf(name)}"></span>`;
 const LIMITS = {weapons: [6, 9], rooms: [9, 12], players: [3, 6]};
 const CATEGORY_TITLES = ['Personaggi', 'Armi', 'Stanze'], CATEGORY_SINGULAR = ['Personaggio', 'Arma', 'Stanza'];
 
@@ -46,7 +54,7 @@ const save = () => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(game
 
 const D = () => deckInfo(game);
 const cardName = c => D().names[c];
-const label = c => esc(cardName(c));
+const label = c => (D().catOf(c) === 0 ? dot(cardName(c)) : '') + esc(cardName(c));
 const cardList = cs => cs.map(label).join(' · ');
 // "Marco (Scarlett)"; just "Scarlett" when the player is named after the piece.
 function playerName(p, g = game) {
@@ -54,8 +62,20 @@ function playerName(p, g = game) {
   const piece = g.pieces?.[p] ?? -1;
   return piece >= 0 ? g.deck.suspects[piece] : g.players[p];
 }
-const pl = p => esc(playerName(p));
+const pl = p => (p >= 0 ? dot(playerName(p)) : '') + esc(playerName(p));
 function opts(items, selected) { return items.map(([i, s]) => `<option value="${i}" ${String(i) === String(selected) ? 'selected' : ''}>${esc(s)}</option>`).join(''); }
+
+// ---------- Dialogs (in place of the browser's confirm/alert) ----------
+function ask(message, {title = '', ok = 'Conferma', cancel = 'Annulla', danger = false} = {}) {
+  return new Promise(resolve => {
+    const d = $('dialog');
+    d.innerHTML = `<form method="dialog">${title ? `<h2>${esc(title)}</h2>` : ''}<p class="msg">${esc(message)}</p><div class="row actions">${cancel ? `<button value="no">${esc(cancel)}</button>` : ''}<button value="yes" class="${danger ? 'danger' : 'primary'}" autofocus>${esc(ok)}</button></div></form>`;
+    d.onclose = () => resolve(d.returnValue === 'yes');
+    d.returnValue = '';
+    d.showModal();
+  });
+}
+const notify = (message, title = '') => ask(message, {title, ok: 'Ho capito', cancel: null});
 
 function show(t) {
   tab = t;
@@ -65,16 +85,18 @@ function show(t) {
 }
 
 // ---------- Calculation (in a worker) ----------
-function calculate() {
-  save(); result = null;
+// keep = true: only the move suggestions change (reachable rooms), so the current result stays on screen meanwhile.
+function calculate(keep = false) {
+  save();
+  if (!keep) result = null;
   const id = ++revision;
   if (worker) worker.terminate();
   if (game.own.length !== game.counts[game.me]) {
     $('status').className = 'panel muted'; $('status').textContent = 'Seleziona le tue carte nella sezione Partita.';
     renderDashboard(); renderNotebook(); return;
   }
-  $('status').className = 'panel muted'; $('status').textContent = 'Calcolo delle distribuzioni compatibili…';
-  renderDashboard(); renderNotebook();
+  $('status').className = 'panel muted'; $('status').textContent = keep ? 'Aggiorno la prossima mossa…' : 'Calcolo delle distribuzioni compatibili…';
+  if (keep) $('dashboard').classList.add('updating'); else { renderDashboard(); renderNotebook(); }
   const fallback = () => setTimeout(() => {
     if (id !== revision) return;
     try { applyResult({ok: true, result: solve(game)}); } catch (e) { applyResult({ok: false, error: e.message, turn: e.turn}); }
@@ -93,14 +115,15 @@ function applyResult(r) {
     $('status').textContent = r.error;
     if (r.turn > 0 && game.turns[r.turn - 1]) {
       const b = document.createElement('button');
-      b.textContent = 'Correggi turno #' + r.turn; b.style.marginTop = '8px'; b.style.display = 'block';
+      b.textContent = 'Correggi evento #' + r.turn; b.style.marginTop = '8px'; b.style.display = 'block';
       b.onclick = () => editTurn(r.turn - 1);
       $('status').append(b);
     }
     result = null;
   } else {
     result = r.result;
-    $('status').textContent = game.turns.length + ' ipotesi registrate · ' + num(result.total) + ' distribuzioni valide' + (storageOK ? '' : ' · Salvataggio locale non disponibile');
+    const extra = game.turns.length - suggestions().length;
+    $('status').textContent = suggestions().length + ' ipotesi' + (extra ? ' e ' + extra + (extra === 1 ? ' altro indizio' : ' altri indizi') : '') + ' · ' + num(result.total) + ' distribuzioni valide' + (storageOK ? '' : ' · Salvataggio locale non disponibile');
   }
   renderDashboard(); renderNotebook(); renderHistory();
 }
@@ -131,42 +154,79 @@ function renderDashboard() {
   if (r.solutions.length > 1) for (const [i, s] of r.strategy.entries())
     html += `<div class="strategy"><small>${i === 0 ? 'MOSSA CONSIGLIATA' : s.tie ? 'Equivalente' : 'Alternativa'}</small><h3>${cardList(s.cards)}</h3><div class="row spread tiny"><span>Informazione: ${r.exactStrategy ? '' : '≈'}${s.gain.toFixed(2)} bit</span><span>Vittoria diretta: ${pct(s.win)}</span></div><button style="margin-top:7px" onclick="useMove(${s.cards.join(',')})">Usa ipotesi</button></div>`;
   html += '</div><div class="panel"><h2>Soluzioni più probabili</h2>' + r.solutions.slice(0, 10).map(s => `<div class="row spread turn"><span>${cardList(s.cards)}</span><b>${pct(s.weight / den)}</b></div>`).join('') + '</div>';
-  d.innerHTML = html;
+  const y = window.scrollY;
+  d.innerHTML = html; d.classList.remove('updating');
+  window.scrollTo(0, y);
 }
-function roomChange(c, v) { game.rooms = v ? [...new Set([...game.rooms, c])] : game.rooms.filter(x => x !== c); calculate(); }
+function roomChange(c, v) { game.rooms = v ? [...new Set([...game.rooms, c])] : game.rooms.filter(x => x !== c); calculate(true); }
+
+// ---------- Events: suggestions, wrong accusations, cards seen ----------
+const typeOf = t => t.type || 'suggest';
+const suggestions = () => game.turns.filter(t => typeOf(t) === 'suggest');
+function describe(t, html = true) {
+  const P = html ? pl : p => playerName(p), C = html ? cardList : cs => cs.map(cardName).join(' · '), L = html ? label : cardName;
+  if (typeOf(t) === 'accuse') return {title: 'Accusa sbagliata · ' + P(t.ask), body: C(t.cards), note: 'Combinazione esclusa dalla busta'};
+  if (typeOf(t) === 'seen') return {title: 'Carta vista · ' + P(t.reply), body: L(t.card), note: 'Carta certa in mano'};
+  return {title: P(t.ask), body: C(t.cards), note: 'Risposta: ' + P(t.reply) + (t.card != null ? ' · ' + L(t.card) : '')};
+}
 
 // ---------- Recording a turn ----------
-function useMove(a, b, c) { recordDraft = {ask: game.me, reply: -1, cards: [a, b, c], card: null}; edit = -1; show('record'); }
+function useMove(a, b, c) { recordDraft = {type: 'suggest', ask: game.me, reply: -1, cards: [a, b, c], card: null}; edit = -1; show('record'); }
 function defaultRecord() {
-  const last = game.turns.at(-1), o = D().offsets;
-  return {ask: last ? (last.ask + 1) % game.players.length : game.me, reply: -1, cards: [o[0], o[1], o[2]], card: null};
+  const last = suggestions().at(-1), o = D().offsets;
+  return {type: 'suggest', ask: last ? (last.ask + 1) % game.players.length : game.me, reply: -1, cards: [o[0], o[1], o[2]], card: null};
 }
 function renderRecord() {
   const t = recordDraft || defaultRecord(); recordDraft = t;
+  t.type = typeOf(t);
   const d = $('record'), N = game.players.length, deck = D();
-  if (t.reply === t.ask) t.reply = -1;
-  const order = Array.from({length: N - 1}, (_, k) => (t.ask + k + 1) % N);
-  const choices = t.reply < 0 ? [] : t.reply === game.me ? t.cards.filter(c => game.own.includes(c)) : t.cards.filter(c => !game.own.includes(c));
-  const mustKnow = t.reply >= 0 && (t.ask === game.me || t.reply === game.me);
-  if (t.card != null && !choices.includes(t.card)) t.card = null;
-  if (mustKnow && t.card == null && choices.length === 1) t.card = choices[0];
-  const chip = (k, v, text, on) => `<button type="button" class="chip${on ? ' active' : ''}" data-k="${k}" data-v="${v}" aria-pressed="${on}">${esc(text)}</button>`;
-  const skips = []; for (const p of order) { if (p === t.reply) break; skips.push(pl(p)); }
-  let shownHtml = '';
-  if (t.reply >= 0) shownHtml = `<label>Carta mostrata${mustKnow ? '' : ' (se conosciuta)'}</label><div class="chips">${mustKnow ? '' : chip('card', -1, 'Sconosciuta', t.card == null)}${choices.map(c => chip('card', c, cardName(c), t.card === c)).join('')}</div><p class="muted tiny">${!choices.length ? 'Nessuna carta compatibile: controlla chi ha risposto.' : mustKnow ? (t.reply === game.me ? 'Indica la carta che hai mostrato.' : 'Hai visto la carta: selezionala.') : 'Se non hai visto la carta, lascia “Sconosciuta”.'}</p>`;
-  d.innerHTML = `<div class="panel"><h2>${edit >= 0 ? 'Modifica ipotesi ' + (edit + 1) : 'Registra ipotesi'}</h2>
-    <label>Chi formula l'ipotesi?</label><div class="chips">${game.players.map((_, i) => chip('ask', i, playerName(i), i === t.ask)).join('')}</div>
-    ${deck.cats.map((cat, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips">${cat.map((_, i) => { const c = deck.offsets[j] + i; return chip('c' + j, c, cardName(c), t.cards[j] === c); }).join('')}</div>`).join('')}
-    <label>Primo giocatore che risponde</label><div class="chips">${[...order, -1].map(p => chip('reply', p, playerName(p), p === t.reply)).join('')}</div>
-    <p class="muted tiny">Non rispondono: ${skips.join(', ') || 'nessuno'}</p>${shownHtml}
-    <div class="row" style="margin-top:14px"><button class="primary" id="submitTurn" ${mustKnow && t.card == null ? 'disabled' : ''}>${edit >= 0 ? 'Salva modifica' : 'Registra turno'}</button><button onclick="cancelRecord()">Annulla</button></div></div>`;
+  const chip = (k, v, text, on, color) => `<button type="button" class="chip${on ? ' active' : ''}" data-k="${k}" data-v="${v}" aria-pressed="${on}">${color ? dot(text) : ''}${esc(text)}</button>`;
+  const playerChips = (k, list, sel) => list.map(i => chip(k, i, playerName(i), i === sel, true)).join('');
+  const cardChips = (j, k, sel, skip = () => false) => deck.cats[j].map((_, i) => { const c = deck.offsets[j] + i; return skip(c) ? '' : chip(k, c, cardName(c), sel === c, j === 0); }).join('');
+  const kinds = [['suggest', 'Ipotesi'], ['accuse', 'Accusa sbagliata'], ['seen', 'Carta vista']];
+  let body = '', ready = true;
+  if (t.type === 'suggest') {
+    if (t.reply === t.ask) t.reply = -1;
+    const order = Array.from({length: N - 1}, (_, k) => (t.ask + k + 1) % N);
+    const choices = t.reply < 0 ? [] : t.reply === game.me ? t.cards.filter(c => game.own.includes(c)) : t.cards.filter(c => !game.own.includes(c));
+    const mustKnow = t.reply >= 0 && (t.ask === game.me || t.reply === game.me);
+    if (t.card != null && !choices.includes(t.card)) t.card = null;
+    if (mustKnow && t.card == null && choices.length === 1) t.card = choices[0];
+    const skips = []; for (const p of order) { if (p === t.reply) break; skips.push(pl(p)); }
+    let shownHtml = '';
+    if (t.reply >= 0) shownHtml = `<label>Carta mostrata${mustKnow ? '' : ' (se conosciuta)'}</label><div class="chips">${mustKnow ? '' : chip('card', -1, 'Sconosciuta', t.card == null)}${choices.map(c => chip('card', c, cardName(c), t.card === c, deck.catOf(c) === 0)).join('')}</div><p class="muted tiny">${!choices.length ? 'Nessuna carta compatibile: controlla chi ha risposto.' : mustKnow ? (t.reply === game.me ? 'Indica la carta che hai mostrato.' : 'Hai visto la carta: selezionala.') : 'Se non hai visto la carta, lascia “Sconosciuta”.'}</p>`;
+    ready = !(mustKnow && t.card == null);
+    body = `<label>Chi formula l'ipotesi?</label><div class="chips">${playerChips('ask', game.players.map((_, i) => i), t.ask)}</div>
+      ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips">${cardChips(j, 'c' + j, t.cards[j])}</div>`).join('')}
+      <label>Primo giocatore che risponde</label><div class="chips">${playerChips('reply', order, t.reply)}${chip('reply', -1, 'Nessuno', t.reply === -1)}</div>
+      <p class="muted tiny">Non rispondono: ${skips.join(', ') || 'nessuno'}</p>${shownHtml}`;
+  } else if (t.type === 'accuse') {
+    body = `<p class="notice tiny">Un giocatore ha accusato e ha sbagliato: quella combinazione non è nella busta.</p>
+      <label>Chi ha accusato?</label><div class="chips">${playerChips('ask', game.players.map((_, i) => i), t.ask)}</div>
+      ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips">${cardChips(j, 'c' + j, t.cards[j])}</div>`).join('')}`;
+  } else {
+    const opponents = game.players.map((_, i) => i).filter(i => i !== game.me);
+    if (!opponents.includes(t.reply)) t.reply = opponents[0];
+    if (t.card != null && game.own.includes(t.card)) t.card = null;
+    ready = t.card != null;
+    body = `<p class="notice tiny">Hai visto per caso una carta di un avversario (mano scoperta, carta caduta…): da ora è certa.</p>
+      <label>Di chi è la carta?</label><div class="chips">${playerChips('reply', opponents, t.reply)}</div>
+      ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips">${cardChips(j, 'card', t.card, c => game.own.includes(c))}</div>`).join('')}`;
+  }
+  d.innerHTML = `<div class="panel"><h2>${edit >= 0 ? 'Modifica evento #' + (edit + 1) : 'Registra'}</h2>
+    <div class="seg" role="tablist">${kinds.map(([v, s]) => `<button type="button" role="tab" data-type="${v}" class="${t.type === v ? 'active' : ''}" aria-selected="${t.type === v}">${s}</button>`).join('')}</div>
+    ${body}
+    <div class="row" style="margin-top:14px"><button class="primary" id="submitTurn" ${ready ? '' : 'disabled'}>${edit >= 0 ? 'Salva modifica' : 'Registra'}</button><button onclick="cancelRecord()">Annulla</button></div></div>`;
+  d.querySelectorAll('[data-type]').forEach(b => b.onclick = () => { t.type = b.dataset.type; t.card = null; renderRecord(); });
   d.querySelectorAll('[data-k]').forEach(b => b.onclick = () => {
     const k = b.dataset.k, v = +b.dataset.v;
-    if (k === 'ask') { t.ask = v; t.card = null; } else if (k === 'reply') { t.reply = v; t.card = null; } else if (k === 'card') t.card = v < 0 ? null : v; else t.cards[+k[1]] = v;
+    if (k === 'ask') { t.ask = v; if (t.type === 'suggest') t.card = null; } else if (k === 'reply') { t.reply = v; if (t.type === 'suggest') t.card = null; } else if (k === 'card') t.card = v < 0 ? null : v; else t.cards[+k[1]] = v;
     renderRecord();
   });
   $('submitTurn').onclick = () => {
-    const turn = {ask: t.ask, reply: t.reply, cards: t.cards.slice(), card: t.reply < 0 ? null : t.card};
+    const turn = t.type === 'accuse' ? {type: 'accuse', ask: t.ask, cards: t.cards.slice()}
+      : t.type === 'seen' ? {type: 'seen', reply: t.reply, card: t.card}
+      : {ask: t.ask, reply: t.reply, cards: t.cards.slice(), card: t.reply < 0 ? null : t.card};
     if (edit >= 0) game.turns[edit] = turn; else game.turns.push(turn);
     edit = -1; recordDraft = null; calculate(); show('dashboard');
   };
@@ -204,38 +264,47 @@ function renderNotebook() {
 
 // ---------- History, import, export ----------
 function renderHistory() {
-  let h = '<div class="panel"><div class="row spread"><h2>Storico</h2><button onclick="exportGame()">Esporta JSON</button></div><p class="muted tiny">Puoi correggere un turno o eliminare indizi sbagliati.</p>';
-  if (!game.turns.length) h += '<p>Nessun turno registrato.</p>';
+  let h = '<div class="panel"><div class="row spread"><h2>Storico</h2><button onclick="exportGame()">Esporta JSON</button></div><p class="muted tiny">Ipotesi, accuse sbagliate e carte viste, dalla più recente. Puoi correggerle o eliminarle.</p>';
+  if (!game.turns.length) h += '<p>Nessun evento registrato.</p>';
   for (let i = game.turns.length - 1; i >= 0; i--) {
     const t = game.turns[i];
-    h += `<div class="turn"><div class="row spread"><h3>#${i + 1} · ${pl(t.ask)}</h3><div class="row"><button onclick="editTurn(${i})" aria-label="Modifica turno ${i + 1}">Modifica</button><button onclick="deleteTurn(${i})" aria-label="Elimina turno ${i + 1}">×</button></div></div><p>${cardList(t.cards)}</p><small>Risposta: ${pl(t.reply)}${t.card != null ? ' · ' + label(t.card) : ''}</small></div>`;
+    const x = describe(t);
+    h += `<div class="turn ${typeOf(t)}"><div class="row spread nowrap"><h3>#${i + 1} · ${x.title}</h3><div class="row nowrap"><button class="icon" onclick="editTurn(${i})" aria-label="Modifica evento ${i + 1}">✎</button><button class="icon" onclick="deleteTurn(${i})" aria-label="Elimina evento ${i + 1}">×</button></div></div><p>${x.body}</p><small>${x.note}</small></div>`;
   }
   h += '</div><div class="panel"><h2>Importa partita o turni</h2><p class="muted tiny">Incolla un JSON esportato da Deducto oppure un array di turni. Le foto non vengono ancora riconosciute automaticamente.</p><textarea id="jsonImport" placeholder="JSON..."></textarea><button onclick="importGame()">Importa</button></div>';
   $('history').innerHTML = h;
 }
 function editTurn(i) { edit = i; recordDraft = clone(game.turns[i]); show('record'); }
-function deleteTurn(i) { if (confirm('Eliminare il turno ' + (i + 1) + '?')) { game.turns.splice(i, 1); calculate(); renderHistory(); } }
+async function deleteTurn(i) {
+  const x = describe(game.turns[i], false);
+  if (!await ask(x.title + '\n' + x.body, {title: 'Eliminare l’evento #' + (i + 1) + '?', ok: 'Elimina', danger: true})) return;
+  game.turns.splice(i, 1); calculate(); renderHistory();
+}
 function exportGame() {
   const blob = new Blob([JSON.stringify(game, null, 2)], {type: 'application/json'});
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'deducto-partita.json'; a.click(); URL.revokeObjectURL(a.href);
 }
-const validTurn = t => t && typeof t === 'object' && Number.isInteger(t.ask) && Number.isInteger(t.reply) && Array.isArray(t.cards) && t.cards.length === 3 && t.cards.every(Number.isInteger) && (t.card == null || Number.isInteger(t.card));
-function importGame() {
+const validCards = cs => Array.isArray(cs) && cs.length === 3 && cs.every(Number.isInteger);
+const validTurn = t => t && typeof t === 'object' && (
+  t.type === 'accuse' ? Number.isInteger(t.ask) && validCards(t.cards)
+  : t.type === 'seen' ? Number.isInteger(t.reply) && Number.isInteger(t.card)
+  : Number.isInteger(t.ask) && Number.isInteger(t.reply) && validCards(t.cards) && (t.card == null || Number.isInteger(t.card)));
+async function importGame() {
   let v, next;
-  try { v = JSON.parse($('jsonImport').value); } catch (e) { return alert('JSON non leggibile: ' + e.message); }
+  try { v = JSON.parse($('jsonImport').value); } catch (e) { return notify(e.message, 'JSON non leggibile'); }
   if (Array.isArray(v)) {
-    const turns = v.map(t => ({ask: t?.ask, reply: t?.reply, cards: t?.cards, card: t?.card ?? null}));
+    const turns = v.map(t => (t?.type ? t : {ask: t?.ask, reply: t?.reply, cards: t?.cards, card: t?.card ?? null}));
     const bad = turns.findIndex(t => !validTurn(t));
-    if (bad >= 0) return alert('Turno ' + (bad + 1) + " dell'import non valido: servono ask, reply, cards (3 carte) e card.");
+    if (bad >= 0) return notify('Servono ask, reply, cards (3 carte) e card.', 'Evento ' + (bad + 1) + " dell'import non valido");
     next = {...game, turns: [...game.turns, ...turns]};
   } else {
-    if (!v || !Array.isArray(v.players) || !Array.isArray(v.turns) || !Array.isArray(v.own) || !Array.isArray(v.counts)) return alert('Formato non valido: servono players, counts, own e turns.');
+    if (!v || !Array.isArray(v.players) || !Array.isArray(v.turns) || !Array.isArray(v.own) || !Array.isArray(v.counts)) return notify('Servono players, counts, own e turns.', 'Formato non valido');
     const bad = v.turns.findIndex(t => !validTurn(t));
-    if (bad >= 0) return alert('Turno ' + (bad + 1) + ' non valido.');
+    if (bad >= 0) return notify('Controlla il file esportato.', 'Evento ' + (bad + 1) + ' non valido');
     next = migrate(v);
   }
-  try { solve(next); } catch (e) { return alert('Import rifiutato: ' + e.message); }
-  if (!Array.isArray(v) && !confirm('Sostituire la partita corrente?')) return;
+  try { solve(next); } catch (e) { return notify(e.message, 'Import rifiutato'); }
+  if (!Array.isArray(v) && !await ask('La partita corrente verrà sostituita da quella importata.', {title: 'Sostituire la partita?', ok: 'Sostituisci', danger: true})) return;
   game = next; calculate(); show('dashboard');
 }
 
@@ -258,122 +327,143 @@ function defaultName(s, cat) {
 function renderSetup() {
   const s = setupDraft || newDraft(); setupDraft = s;
   const info = deckInfo(s), N = s.players.length, toDeal = info.total - 3, dealt = s.counts.reduce((a, b) => a + b, 0);
-  const catalog = [...new Set([...SUSPECT_CATALOG, ...s.deck.suspects])];
-  // Options from the catalog; names taken elsewhere are disabled.
-  const catalogOpts = (selected, taken) => catalog.map(n => `<option value="${esc(n)}" ${n === selected ? 'selected' : ''} ${n !== selected && taken.includes(n) ? 'disabled' : ''}>${esc(n)}</option>`).join('');
-  const playerNames = s.pieces.map(k => s.deck.suspects[k]);
+  const catalog = [...new Set([...SUSPECT_CATALOG, ...s.deck.suspects.filter(Boolean)])];
+  const extras = s.deck.suspects.filter((n, k) => n && !s.pieces.includes(k));
+  const needExtras = SUSPECTS - N;
+  const tile = (name, attr, badge, state) => `<button type="button" class="tile ${state}" style="--c:${colorOf(name)}" ${attr}="${esc(name)}" aria-pressed="${state !== 'off'}"><span>${esc(name)}</span>${badge ? `<b>${badge}</b>` : ''}</button>`;
   const listEditor = (cat, key, [min, max]) => `<fieldset><legend>${CATEGORY_TITLES[cat]} (${s.deck[key].length})</legend>
     ${s.deck[key].map((n, i) => `<div class="row editrow"><input data-deck="${key}" data-i="${i}" value="${esc(n)}" aria-label="${CATEGORY_SINGULAR[cat]} ${i + 1}"><button type="button" class="icon" data-del="${cat}" data-i="${i}" ${s.deck[key].length <= min ? 'disabled' : ''} aria-label="Rimuovi ${esc(n)}">×</button></div>`).join('')}
     <button type="button" data-add="${cat}" ${s.deck[key].length >= max ? 'disabled' : ''}>＋ Aggiungi</button><p class="muted tiny">Da ${min} a ${max}.</p></fieldset>`;
+  const step = (n, title, done) => `<h2><span class="step ${done ? 'done' : ''}">${done ? '✓' : n}</span>${title}</h2>`;
   let j = 0;
   $('setup').innerHTML = `
-  <div class="panel"><h2>Giocatori</h2>
-    <label>Numero giocatori</label><select id="np">${opts([3, 4, 5, 6].map(n => [n, n]), N)}</select>
-    <p class="muted tiny">Ogni giocatore è la sua pedina. In ordine di gioco: dopo ciascuno risponde quello sotto. Usa ↑ ↓ per correggere l'ordine; i turni già registrati vengono riassegnati.</p>
-    ${s.players.map((p, i) => `<div class="prow">
-      <span class="seat">${i + 1}</span>
-      <div><label>Pedina</label><select data-piece="${i}">${catalogOpts(playerNames[i], playerNames)}</select></div>
-      <div><label>Carte</label><input type="number" min="0" max="${toDeal}" data-count="${i}" value="${s.counts[i]}"></div>
-      <div class="moves"><button type="button" class="icon" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Sposta su ${esc(playerNames[i])}">↑</button><button type="button" class="icon" data-down="${i}" ${i === N - 1 ? 'disabled' : ''} aria-label="Sposta giù ${esc(playerNames[i])}">↓</button></div>
-    </div>`).join('')}
-    <p class="tiny ${dealt === toDeal ? 'muted' : 'error'}">Carte distribuite: ${dealt}/${toDeal}${dealt === toDeal ? '' : ' · <button type="button" id="autoDeal">Distribuisci automaticamente</button>'}</p>
-    <label>Tu sei</label><select id="me">${opts(s.players.map((_, i) => [i, playerName(i, s)]), s.me)}</select>
+  <div class="panel">${step(1, 'Chi gioca', N >= 3)}
+    <p class="muted tiny">Tocca le pedine <b>nell'ordine di gioco</b> (chi risponde dopo chi). Tocca di nuovo una pedina per toglierla. Da 3 a 6 giocatori.</p>
+    <div class="tiles">${catalog.map(n => { const k = s.deck.suspects.indexOf(n), seat = k >= 0 ? s.pieces.indexOf(k) : -1; return tile(n, 'data-player', seat >= 0 ? seat + 1 : '', seat >= 0 ? 'on' : 'off'); }).join('')}</div>
+    ${N ? `<label>Ordine di gioco · tocca “Tu” sulla tua pedina</label>${s.players.map((p, i) => `<div class="prow">
+      <span class="seat">${i + 1}</span><span class="pname">${dot(p)}${esc(p)}</span>
+      <button type="button" class="chip${i === s.me ? ' active' : ''}" data-me="${i}" aria-pressed="${i === s.me}">${i === s.me ? 'Sei tu' : 'Tu'}</button>
+      <div class="moves"><button type="button" class="icon" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Sposta su ${esc(p)}">↑</button><button type="button" class="icon" data-down="${i}" ${i === N - 1 ? 'disabled' : ''} aria-label="Sposta giù ${esc(p)}">↓</button></div>
+    </div>`).join('')}` : ''}
+    <details ${dealt === toDeal ? '' : 'open'}><summary>Carte per giocatore: ${dealt === toDeal ? s.counts.join(' · ') : '<span class="error">' + dealt + '/' + toDeal + '</span>'}</summary>
+      <p class="muted tiny">Calcolate in automatico: cambiale solo se la distribuzione è diversa.</p>
+      <div class="counts">${s.players.map((p, i) => `<label>${dot(p)}${esc(p)}<input type="number" min="0" max="${toDeal}" data-count="${i}" value="${s.counts[i]}"></label>`).join('')}</div>
+      ${dealt === toDeal ? '' : '<button type="button" id="autoDeal">Distribuisci automaticamente</button>'}
+    </details>
   </div>
-  <div class="panel"><h2>Carte della partita</h2>
-    <fieldset><legend>Personaggi (sempre ${SUSPECTS})</legend><p class="muted tiny">Le pedine dei giocatori sono già in gioco${N < SUSPECTS ? '; scegli gli altri ' + (SUSPECTS - N) + ' personaggi' : ''}.</p>
-      <div class="grid">${s.deck.suspects.map((n, k) => { const player = s.pieces.indexOf(k);
-        return player >= 0 ? `<div class="stat"><b class="tiny">${esc(n)}</b><small>Giocatore ${player + 1}</small></div>`
-          : `<select data-suspect="${k}" aria-label="Personaggio ${k + 1}">${catalogOpts(n, s.deck.suspects)}</select>`; }).join('')}</div>
-    </fieldset>
+  ${needExtras > 0 ? `<div class="panel">${step(2, 'Gli altri personaggi', extras.length === needExtras)}
+    <p class="muted tiny">Il mazzo ha sempre ${SUSPECTS} personaggi. Scegli i ${needExtras} che non sono giocatori: ${extras.length}/${needExtras}.</p>
+    <div class="tiles">${catalog.filter(n => !s.players.includes(n)).map(n => tile(n, 'data-extra', '', extras.includes(n) ? 'on' : 'off')).join('')}</div></div>` : ''}
+  <div class="panel">${step(needExtras > 0 ? 3 : 2, 'Le tue carte', s.own.length === s.counts[s.me])}
+    <p class="muted tiny">${N ? 'Sei ' + dot(s.players[s.me]) + esc(s.players[s.me]) + ': ' : ''}seleziona le ${s.counts[s.me] ?? 0} carte che hai in mano (${s.own.length}/${s.counts[s.me] ?? 0}).</p>
+    ${info.cats.map((cat, k) => `<fieldset><legend>${CATEGORY_TITLES[k]}</legend><div class="chips">${cat.map(n => { const c = j++; return n ? `<button type="button" class="chip${s.own.includes(c) ? ' active' : ''}" data-own="${c}" aria-pressed="${s.own.includes(c)}">${k === 0 ? dot(n) : ''}${esc(n)}</button>` : ''; }).join('')}</div></fieldset>`).join('')}
+    <button id="saveSetup" class="primary wide">Salva e inizia</button>
+  </div>
+  <details class="panel"><summary>Armi e stanze</summary>
+    <p class="muted tiny">Cambia nomi e numero di armi e stanze se la tua edizione è diversa.</p>
     ${listEditor(1, 'weapons', LIMITS.weapons)}
     ${listEditor(2, 'rooms', LIMITS.rooms)}
-    <button type="button" id="classicDeck">Ripristina carte classiche</button>
-  </div>
-  <div class="panel"><h2>Le tue carte (${s.own.length}/${s.counts[s.me]})</h2>
-    ${info.cats.map((cat, k) => `<fieldset><legend>${CATEGORY_TITLES[k]}</legend><div class="checkgrid">${cat.map(n => { const c = j++; return `<label><input type="checkbox" data-own="${c}" ${s.own.includes(c) ? 'checked' : ''}>${esc(n)}</label>`; }).join('')}</div></fieldset>`).join('')}
-    <button id="saveSetup" class="primary">Salva configurazione</button>
-  </div>
-  <div class="panel"><h2>Modello comportamentale</h2><label><input id="beh" type="checkbox" ${game.behavior ? 'checked' : ''}> Usa pesi comportamentali (sperimentale)</label><p class="muted tiny">Le ipotesi che contengono molte carte proprie possono ricevere un peso minore. Nessun peso annulla una distribuzione logicamente possibile. Le ripetizioni identiche contano una volta.</p>${[0, 1, 2, 3].map(i => `<label>${i} carte proprie — peso relativo (0,001–1)</label><input id="w${i}" type="number" min="0.001" max="1" step="0.001" value="${game.weights[i]}">`).join('')}<button id="saveBehavior">Applica modello</button></div>
-  <div class="panel"><h2>Nuova partita</h2><p class="muted">Cancella i turni e le carte della partita corrente.</p><button onclick="resetGame()">Azzera</button></div>`;
+    <button type="button" id="classicDeck">Ripristina armi e stanze classiche</button>
+  </details>
+  <details class="panel"><summary>Modello comportamentale (sperimentale)</summary><label><input id="beh" type="checkbox" ${game.behavior ? 'checked' : ''}> Usa pesi comportamentali</label><p class="muted tiny">Le ipotesi che contengono molte carte proprie possono ricevere un peso minore. Nessun peso annulla una distribuzione logicamente possibile. Le ripetizioni identiche contano una volta.</p>${[0, 1, 2, 3].map(i => `<label>${i} carte proprie — peso relativo (0,001–1)</label><input id="w${i}" type="number" min="0.001" max="1" step="0.001" value="${game.weights[i]}">`).join('')}<button id="saveBehavior">Applica modello</button></details>
+  <div class="panel"><h2>Nuova partita</h2><p class="muted tiny">Cancella eventi e carte in mano, tiene giocatori e mazzo.</p><button onclick="resetGame()">Azzera</button></div>`;
 
   const root = $('setup'), rerender = () => { const y = window.scrollY; renderSetup(); window.scrollTo(0, y); };
+  const sync = () => { s.players = s.pieces.map(k => s.deck.suspects[k]); };
+  const dropOwn = k => { s.own = s.own.filter(c => c !== k); };
   const swap = (a, b) => {
     for (const key of ['players', 'pieces', 'counts', 'orig']) [s[key][a], s[key][b]] = [s[key][b], s[key][a]];
     if (s.me === a) s.me = b; else if (s.me === b) s.me = a;
     rerender();
   };
-  $('np').onchange = () => {
-    const n = +$('np').value;
-    s.pieces = s.pieces.slice(0, n);
-    while (s.pieces.length < n) s.pieces.push(freeSlot(s.deck.suspects, s.pieces));
-    s.players = s.pieces.map(k => s.deck.suspects[k]);
-    s.orig = Array.from({length: n}, (_, i) => s.orig[i] ?? -1);
-    s.counts = dealCounts(n, toDeal); s.me = Math.min(s.me, n - 1); s.own = [];
-    rerender();
-  };
-  // A player picks a character: one already in the game takes that card; a new one replaces the player's previous character.
-  root.querySelectorAll('[data-piece]').forEach(e => e.onchange = () => {
-    const i = +e.dataset.piece, k = s.deck.suspects.indexOf(e.value);
-    if (k >= 0) s.pieces[i] = k; else s.deck.suspects[s.pieces[i]] = e.value;
-    s.players = s.pieces.map(x => s.deck.suspects[x]);
+  root.querySelectorAll('[data-player]').forEach(e => e.onclick = () => {
+    const name = e.dataset.player, k = s.deck.suspects.indexOf(name), seat = k >= 0 ? s.pieces.indexOf(k) : -1;
+    if (seat >= 0) {
+      if (N <= 3) return notify('Servono almeno 3 giocatori: aggiungi prima un’altra pedina.');
+      for (const key of ['pieces', 'orig']) s[key].splice(seat, 1);
+      if (s.me === seat) { s.me = 0; s.own = []; } else if (s.me > seat) s.me--;
+    } else {
+      if (N >= LIMITS.players[1]) return notify('Al massimo 6 giocatori: togline uno prima.');
+      let slot = k;
+      if (slot < 0) slot = s.deck.suspects.indexOf(null);
+      if (slot < 0) slot = s.deck.suspects.map((_, x) => x).filter(x => !s.pieces.includes(x)).pop();
+      if (s.deck.suspects[slot] !== name) { dropOwn(slot); s.deck.suspects[slot] = name; }
+      s.pieces.push(slot); s.orig.push(-1);
+    }
+    s.counts = dealCounts(s.pieces.length, toDeal); sync(); rerender();
+  });
+  root.querySelectorAll('[data-extra]').forEach(e => e.onclick = () => {
+    const name = e.dataset.extra, k = s.deck.suspects.indexOf(name);
+    if (k >= 0) { s.deck.suspects[k] = null; dropOwn(k); }
+    else {
+      const slot = s.deck.suspects.indexOf(null);
+      if (slot < 0) return notify('Hai già ' + SUSPECTS + ' personaggi: tocca prima quello da togliere.');
+      s.deck.suspects[slot] = name;
+    }
     rerender();
   });
-  root.querySelectorAll('[data-suspect]').forEach(e => e.onchange = () => { s.deck.suspects[+e.dataset.suspect] = e.value; rerender(); });
+  root.querySelectorAll('[data-me]').forEach(e => e.onclick = () => { const i = +e.dataset.me; if (i !== s.me) { s.me = i; s.own = []; } rerender(); });
   root.querySelectorAll('[data-count]').forEach(e => e.onchange = () => { s.counts[+e.dataset.count] = +e.value; rerender(); });
   root.querySelectorAll('[data-up]').forEach(e => e.onclick = () => swap(+e.dataset.up, +e.dataset.up - 1));
   root.querySelectorAll('[data-down]').forEach(e => e.onclick = () => swap(+e.dataset.down, +e.dataset.down + 1));
   $('autoDeal') && ($('autoDeal').onclick = () => { s.counts = dealCounts(N, toDeal); rerender(); });
-  $('me').onchange = () => { s.me = +$('me').value; s.own = []; rerender(); };
   root.querySelectorAll('[data-deck]').forEach(e => e.onchange = () => { s.deck[e.dataset.deck][+e.dataset.i] = e.value.trim(); rerender(); });
   root.querySelectorAll('[data-add]').forEach(e => e.onclick = () => { deckEdit(s, +e.dataset.add, 'add'); rerender(); });
   root.querySelectorAll('[data-del]').forEach(e => e.onclick = () => { deckEdit(s, +e.dataset.del, 'del', +e.dataset.i); rerender(); });
-  $('classicDeck').onclick = () => { s.deck = clone(CLASSIC_DECK); s.own = []; s.rooms = []; s.counts = dealCounts(N, 18); rerender(); };
-  root.querySelectorAll('[data-own]').forEach(e => e.onchange = () => { const c = +e.dataset.own; s.own = e.checked ? [...s.own, c] : s.own.filter(x => x !== c); rerender(); });
+  $('classicDeck').onclick = () => {
+    const o = deckInfo(s).offsets[1];
+    s.deck.weapons = CLASSIC_DECK.weapons.slice(); s.deck.rooms = CLASSIC_DECK.rooms.slice();
+    s.own = s.own.filter(c => c < o); s.rooms = []; s.counts = dealCounts(N, deckInfo(s).total - 3); rerender();
+  };
+  root.querySelectorAll('[data-own]').forEach(e => e.onclick = () => { const c = +e.dataset.own; s.own = s.own.includes(c) ? s.own.filter(x => x !== c) : [...s.own, c]; rerender(); });
   $('saveSetup').onclick = () => saveSetup(s);
   $('saveBehavior').onclick = () => {
     const weights = [0, 1, 2, 3].map(i => +$('w' + i).value);
-    if (weights.some(x => !(x >= .001 && x <= 1))) return alert('Pesi tra 0,001 e 1.');
+    if (weights.some(x => !(x >= .001 && x <= 1))) return notify('Ogni peso deve essere tra 0,001 e 1.', 'Pesi non validi');
     game.weights = weights; game.behavior = $('beh').checked; setupDraft = null; calculate(); show('dashboard');
   };
 }
-function saveSetup(s) {
-  const info = deckInfo(s), names = info.names.map(n => n.trim().toLowerCase());
-  const pieces = s.pieces.filter(x => x >= 0);
+async function saveSetup(s) {
+  const info = deckInfo(s), names = info.names.map(n => (n || '').trim().toLowerCase());
   const problems = [];
-  if (s.pieces.some(k => k < 0 || k >= SUSPECTS)) problems.push('ogni giocatore deve avere una pedina');
-  if (names.some(n => !n)) problems.push('ogni carta deve avere un nome');
-  if (new Set(names).size !== names.length) problems.push('ci sono carte con lo stesso nome');
-  if (pieces.length !== new Set(pieces).size) problems.push('due giocatori hanno la stessa pedina');
+  if (s.pieces.length < LIMITS.players[0]) problems.push('scegli almeno ' + LIMITS.players[0] + ' giocatori');
+  if (s.deck.suspects.some(n => !n)) problems.push('scegli ' + (SUSPECTS - s.pieces.length) + ' altri personaggi');
+  else if (names.some(n => !n)) problems.push('ogni arma e stanza deve avere un nome');
+  if (new Set(names.filter(Boolean)).size !== names.filter(Boolean).length) problems.push('ci sono carte con lo stesso nome');
   if (s.counts.some(x => !Number.isInteger(x) || x < 0) || s.counts.reduce((a, b) => a + b, 0) !== info.total - 3) problems.push('le carte distribuite devono essere ' + (info.total - 3));
-  if (s.own.length !== s.counts[s.me]) problems.push('seleziona ' + s.counts[s.me] + ' carte tue');
-  if (problems.length) return alert('Controlla: ' + problems.join('; ') + '.');
-  // Renaming and reordering keep the turns (reordering remaps who asked/answered); anything else resets them.
+  else if (s.own.length !== s.counts[s.me]) problems.push('seleziona ' + s.counts[s.me] + ' carte tue (ora ' + s.own.length + ')');
+  if (problems.length) return notify('• ' + problems.join('\n• '), 'Manca ancora qualcosa');
+  // Renaming and reordering keep the events (reordering remaps the players); anything else resets them.
   const sizes = g => deckInfo(g).sizes.join(',');
   const sameStructure = sizes(s) === sizes(game) && s.players.length === game.players.length && s.orig.every(o => o >= 0) &&
     JSON.stringify([...s.own].sort((a, b) => a - b)) === JSON.stringify([...game.own].sort((a, b) => a - b)) &&
     s.orig[s.me] === game.me && s.counts.every((c, i) => c === game.counts[s.orig[i]]);
   let turns = [];
   if (sameStructure) {
-    const newIndex = new Map(s.orig.map((o, i) => [o, i]));
-    turns = game.turns.map(t => ({...t, ask: newIndex.get(t.ask), reply: t.reply < 0 ? -1 : newIndex.get(t.reply)}));
-  } else if (game.turns.length && !confirm('Carte o numero di carte sono cambiati: i turni registrati verranno azzerati. Continuare?')) return;
+    const newIndex = new Map(s.orig.map((o, i) => [o, i])), map = p => (p == null ? p : p < 0 ? -1 : newIndex.get(p));
+    turns = game.turns.map(t => ({...t, ...('ask' in t ? {ask: map(t.ask)} : {}), ...('reply' in t ? {reply: map(t.reply)} : {})}));
+  } else if (game.turns.length && !await ask('Giocatori, carte o numero di carte sono cambiati: gli eventi registrati (' + game.turns.length + ') verranno cancellati.', {title: 'Ricominciare gli eventi?', ok: 'Salva e azzera', danger: true})) return;
   s.players = s.pieces.map(k => s.deck.suspects[k]);
   const {orig, ...clean} = s;
   game = {...clean, turns, rooms: sameStructure ? s.rooms : [], behavior: game.behavior, weights: game.weights};
   setupDraft = null; recordDraft = null; calculate(); show('dashboard');
 }
-function resetGame() { if (confirm('Azzerare la partita?')) { const deck = game.deck; game = {...defaults(), deck, counts: dealCounts(6, deckInfo({deck}).total - 3)}; setupDraft = null; recordDraft = null; edit = -1; calculate(); show('setup'); } }
+async function resetGame() {
+  if (!await ask('Eventi registrati e carte in mano verranno cancellati. Giocatori e mazzo restano.', {title: 'Nuova partita?', ok: 'Azzera', danger: true})) return;
+  game = {...game, turns: [], own: [], rooms: []}; setupDraft = null; recordDraft = null; edit = -1; calculate(); show('setup');
+}
 
 // ---------- Global buttons ----------
-$('demoButton').onclick = () => {
-  if (game.turns.length && !confirm('Caricare la demo al posto della partita corrente?')) return;
+$('demoButton').onclick = async () => {
+  if (game.turns.length && !await ask('La partita corrente verrà sostituita dalla demo.', {title: 'Caricare la demo?', ok: 'Carica demo', danger: true})) return;
   game = migrate({...clone(DEMO), deck: clone(CLASSIC_DECK), turns: clone(DEMO.turns.slice(0, 28))});
   setupDraft = null; recordDraft = null; calculate(); show('dashboard');
 };
 $('newTurn').onclick = () => { edit = -1; recordDraft = null; show('record'); };
-$('undo').onclick = () => {
-  const t = game.turns.at(-1); if (!t) return;
-  if (!confirm("Eliminare l'ultimo turno (#" + game.turns.length + ')?\n' + playerName(t.ask) + ': ' + t.cards.map(cardName).join(' · '))) return;
+$('undo').onclick = async () => {
+  const t = game.turns.at(-1); if (!t) return notify('Non ci sono eventi da annullare.');
+  const x = describe(t, false);
+  if (!await ask(x.title + '\n' + x.body, {title: 'Annullare l’evento #' + game.turns.length + '?', ok: 'Annulla evento', cancel: 'Tieni', danger: true})) return;
   game.turns.pop(); calculate(); show('dashboard');
 };
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {

@@ -1,6 +1,6 @@
 # Deducto 0.1
 
-Prototipo web indipendente, in italiano, per Cluedo: 6 personaggi scelti da un catalogo di 18 (o con nomi propri), da 6 a 9 armi e da 9 a 12 stanze. Nessun servizio esterno o dipendenza runtime. Interfaccia mobile, registrazione rapida, gruppi numerati, conteggio esatto, strategia e storico. Non affiliato a Cluedo.
+Prototipo web indipendente, in italiano, per Cluedo: 6 personaggi scelti da un catalogo di 18, con i loro colori, da 6 a 9 armi e da 9 a 12 stanze. Nessun servizio esterno o dipendenza runtime. Interfaccia mobile, registrazione rapida, gruppi numerati, conteggio esatto, strategia e storico. Non affiliato a Cluedo.
 
 ## Avvio
 
@@ -14,8 +14,9 @@ Aprire http://localhost:8080. Per installazione PWA su telefono, pubblicare la c
 
 ## Uso
 
-- Configurare giocatori (nome, pedina, numero di carte) nell'ordine di gioco, con ↑ ↓ per correggerlo: i turni già registrati vengono riassegnati. Scegliere i 6 personaggi, le armi e le stanze; rinominare non cancella i turni, aggiungere o togliere carte sì.
+- Configurazione in tre passi: toccare le pedine dei giocatori nell'ordine di gioco (↑ ↓ per correggerlo: gli eventi già registrati vengono riassegnati) e indicare la propria; scegliere gli altri personaggi fino a 6; selezionare le proprie carte. Le carte per giocatore sono calcolate in automatico. Armi e stanze si modificano in una sezione a parte.
 - Registrare l'ipotesi, il primo giocatore che risponde e la carta mostrata, solo se nota. L'app deduce chi ha passato. Se un turno è saltato, non inventarlo.
+- Registrare anche le **accuse sbagliate** (la combinazione esce dalla busta) e le **carte viste per caso** (la carta diventa certa nella mano di quel giocatore).
 - Selezionare le stanze raggiungibili nel pannello Indagine; lasciare vuoto per tutte le stanze.
 - Usare il taccuino per vedere certezza, esclusioni, gruppi e probabilità.
 - Modificare o eliminare indizi dallo storico; esportare/importare JSON.
@@ -23,7 +24,7 @@ Aprire http://localhost:8080. Per installazione PWA su telefono, pubblicare la c
 
 ## Algoritmo
 
-`engine.js`: programmazione dinamica carta per carta. Lo stato tiene quante carte mancano a ogni avversario, quali categorie hanno già la carta nella busta e quali gruppi "ha almeno una di queste carte" sono ancora aperti; gli stati che differiscono solo per quale carta è nella busta vengono uniti e la distribuzione congiunta della busta è ricostruita in un secondo passaggio. Conteggi e margini esatti, verificati contro il vecchio motore sulla partita classica e contro l'enumerazione completa su mazzi piccoli. Il modello comportamentale è euristico, non calibrato, e penalizza le ipotesi contenenti tre carte proprie; con il campionamento le probabilità pesate sono stime, la certezza resta logica. La strategia massimizza la riduzione attesa dell'entropia della soluzione, con scelta casuale tra carte mostrabili; calcolo esatto finché distribuzioni × stanze candidate ≤ 40000, altrimenti campionamento riproducibile di 5000 distribuzioni. Con il campionamento, le ipotesi entro 0,03 bit dalla migliore sono considerate equivalenti e tra queste si preferisce quella con più probabilità di vittoria diretta. Se i turni sono incompatibili, una ricerca binaria sui prefissi indica il primo turno in contraddizione e se eliminarlo rende la partita coerente. Le probabilità della busta sono esatte rispetto al modello anche quando la strategia è campionata.
+`engine.js`: programmazione dinamica carta per carta. Lo stato tiene quante carte mancano a ogni avversario, quali categorie hanno già la carta nella busta e quali gruppi "ha almeno una di queste carte" sono ancora aperti; gli stati che differiscono solo per quale carta è nella busta vengono uniti e la distribuzione congiunta della busta è ricostruita in un secondo passaggio. Conteggi e margini esatti, verificati contro il vecchio motore sulla partita classica e contro l'enumerazione completa su mazzi piccoli. Il modello comportamentale è euristico, non calibrato, e penalizza le ipotesi contenenti tre carte proprie; con il campionamento le probabilità pesate sono stime, la certezza resta logica. La strategia massimizza la riduzione attesa dell'entropia della soluzione, con scelta casuale tra carte mostrabili; calcolo esatto finché distribuzioni × stanze candidate ≤ 40000, altrimenti campionamento riproducibile di 5000 distribuzioni. Con il campionamento, le ipotesi entro 0,03 bit dalla migliore sono considerate equivalenti e tra queste si preferisce quella con più probabilità di vittoria diretta. Un'accusa sbagliata si conta forzando quelle tre carte nella busta e sottraendo; il campionamento scarta le buste escluse. Una carta vista è un vincolo di possesso. Se gli eventi sono incompatibili, una ricerca binaria sui prefissi indica il primo turno in contraddizione e se eliminarlo rende la partita coerente. Le probabilità della busta sono esatte rispetto al modello anche quando la strategia è campionata.
 
 ## Sorgenti e test
 
