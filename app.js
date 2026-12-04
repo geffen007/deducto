@@ -190,9 +190,9 @@ function renderDashboard() {
   }
   html += '</div>';
   const rooms = deck.cats[2].map((_, i) => deck.offsets[2] + i);
-  html += '<div class="panel"><h2>Prossima mossa</h2><p class="muted tiny">Seleziona le stanze raggiungibili. Nessuna selezione = tutte le stanze.</p><div class="checkgrid">' +
+  html += '<div class="panel"><h2>' + (r.solutions.length === 1 ? 'Se devi aspettare prima di accusare' : 'Prossima mossa') + '</h2><p class="muted tiny">Seleziona le stanze raggiungibili. Nessuna selezione = tutte le stanze.</p><div class="checkgrid">' +
     rooms.map(c => `<label><input type="checkbox" onchange="roomChange(${c},this.checked)" ${game.rooms.includes(c) ? 'checked' : ''}>${label(c)}</label>`).join('') +
-    '</div>' + blockAdvice(r, den) + '<p class="muted tiny">' + (r.exactStrategy ? 'Strategia calcolata esattamente' : 'Strategia stimata su ' + num(r.sampleCount) + ' distribuzioni campionate') + '; ipotesi di scelta casuale tra carte mostrabili.</p>';
+    '</div>' + (r.solutions.length === 1 ? decoyAdvice(r) : blockAdvice(r, den) + '<p class="muted tiny">' + (r.exactStrategy ? 'Strategia calcolata esattamente' : 'Strategia stimata su ' + num(r.sampleCount) + ' distribuzioni campionate') + '; ipotesi di scelta casuale tra carte mostrabili.</p>');
   if (r.solutions.length > 1 && r.tieCount > 1) html += `<p class="notice tiny">${r.tieCount} ipotesi equivalenti${r.exactStrategy ? '' : ' (le differenze sono sotto il margine di stima)'}: tra queste è consigliata quella con più probabilità di vittoria diretta.</p>`;
   if (r.solutions.length > 1) for (const [i, s] of r.strategy.entries())
     html += `<div class="strategy"><small>${i === 0 ? 'MOSSA CONSIGLIATA' : s.tie ? 'Equivalente' : 'Alternativa'}</small><h3>${cardList(s.cards)}</h3><div class="row spread tiny"><span>${s.gain < 0.005 ? 'Non riduce le combinazioni' : `Da ${r.solutions.length} a circa ${fmtCombos(after(r, s.gain))} combinazioni`}</span><span>Vittoria diretta: ${pct(s.win)}</span></div><button style="margin-top:7px" onclick="useMove(${s.cards.join(',')})">Usa ipotesi</button></div>`;
@@ -212,7 +212,7 @@ function leadingRival(r) {
 function accuseAdvice(r, den) {
   const [best, second] = r.solutions, p = best.weight / den, lead = leadingRival(r);
   if (r.solutions.length === 1)
-    return `<div class="panel advice go"><div class="eyebrow">Accusa ora</div><h2 class="yes">${cardList(best.cards)}</h2><p>Soluzione certa: è l'unica combinazione compatibile con gli indizi.</p></div>`;
+    return `<div class="panel advice go"><div class="eyebrow">Accusa ora</div><h2 class="yes">${cardList(best.cards)}</h2><p>Soluzione certa: è l'unica combinazione compatibile con gli indizi.</p>${accuseHelp(best.cards, true)}</div>`;
   const who = lead ? pl(lead.player) : '';
   const [kind, eyebrow, text] = p >= ACCUSE_SAFE
     ? ['go', 'Puoi accusare', `Sbagli circa una volta su ${Math.max(2, Math.round(1 / (1 - p)))}. ` + (lead?.danger ? `${who} potrebbe già sapere la soluzione: non aspettare.` : 'Nessun avversario sembra vicino: un altro turno può darti la certezza.')]
@@ -222,7 +222,7 @@ function accuseAdvice(r, den) {
       : ['wait', 'Continua a indagare', 'Troppa incertezza: un\'accusa ora sarebbe quasi una scommessa.' + (lead?.danger ? ` Attenzione: ${who} potrebbe essere vicino.` : '')];
   return `<div class="panel advice ${kind}"><div class="row spread nowrap"><div class="eyebrow">${eyebrow}</div><b class="big">${pct(p)}</b></div>
     <h3>${cardList(best.cards)}</h3><div class="bar"><span style="width:${100 * p}%"></span></div>
-    <p class="tiny">${text}</p><p class="muted tiny">Seconda ipotesi: ${cardList(second.cards)} · ${pct(second.weight / den)}${r.weighted ? ' · stime pesate' : ''}</p></div>`;
+    <p class="tiny">${text}</p><p class="muted tiny">Seconda ipotesi: ${cardList(second.cards)} · ${pct(second.weight / den)}${r.weighted ? ' · stime pesate' : ''}</p>${kind === 'wait' ? '' : accuseHelp(best.cards, false)}</div>`;
 }
 // How many envelopes each player can still not exclude: me exactly, opponents estimated from their point of view.
 function rivalsPanel(r) {
@@ -288,6 +288,111 @@ function blockAdvice(r, den) {
       ? `Attenzione: ${esc(playerName(lead.player))} probabilmente sa già la soluzione e può accusare da qualunque stanza; spostarlo serve solo se nella vostra edizione si accusa dalla stanza del delitto.`
       : `Serve finché a ${esc(playerName(lead.player))} manca qualcosa: chi conosce già la soluzione può accusare da qualunque stanza.`}</p>${pick}
     <button style="margin-top:7px" onclick="useMove(${m.cards.join(',')})">Usa ipotesi</button></div>`;
+}
+// ---------- Accusation, end of game, archive ----------
+function accuseHelp(cards, certain) {
+  return `<details class="howto"${certain ? ' open' : ''}><summary>Come fare l'accusa</summary><ol class="tiny">
+    <li>Al tuo turno, anche dopo aver fatto un'ipotesi, dichiara l'accusa: <b>${cardList(cards)}</b>. Nelle regole classiche puoi accusare da qualunque stanza; alcune edizioni chiedono di trovarsi in una stanza precisa. Nelle versioni digitali c'è il pulsante dell'accusa.</li>
+    <li>Guarda in segreto le tre carte della busta.</li>
+    <li>Se sono quelle, hai vinto: mostrale a tutti. Se è sbagliata rimettile senza mostrarle: sei eliminato, ma continui a mostrare le tue carte quando te le chiedono.</li>
+  </ol><div class="row"><button type="button" class="primary" onclick="finishGame('won')">Era giusta: ho vinto</button><button type="button" onclick="finishGame('wrong')">Era sbagliata</button></div></details>`;
+}
+const ARCHIVE_KEY = 'deducto-archive';
+const loadArchive = () => { try { return JSON.parse(localStorage.getItem(ARCHIVE_KEY)) || []; } catch (e) { return []; } };
+const saveArchive = a => { try { localStorage.setItem(ARCHIVE_KEY, JSON.stringify(a)); return true; } catch (e) { return false; } };
+// End of game: true solution, winner, kind of opponents. 'won' / 'wrong' come from my accusation; null from the Partita tab.
+function finishGame(outcome = null) {
+  const deck = D(), N = game.players.length, sols = result?.solutions || [];
+  const accused = sols[0]?.cards || null;
+  const f = {
+    solution: (outcome === 'wrong' ? sols[1]?.cards : sols[0]?.cards)?.slice() || [deck.offsets[0], deck.offsets[1], deck.offsets[2]],
+    winner: outcome === 'won' ? game.me : -1, opponents: game.opponents || 'bot',
+  };
+  const d = $('dialog');
+  const chip = (k, v, html, on) => `<button type="button" class="chip${on ? ' active' : ''}" data-f="${k}" data-v="${v}">${html}</button>`;
+  const draw = () => {
+    const title = outcome === 'won' ? 'Hai vinto!' : outcome === 'wrong' ? 'Accusa sbagliata' : 'Fine partita';
+    const intro = outcome === 'won' ? 'Salva la partita nell’archivio: servirà per controllare e migliorare le previsioni.'
+      : outcome === 'wrong' ? `Hai accusato ${cardList(accused)}. Indica la soluzione che hai visto nella busta.`
+      : 'Indica la soluzione e chi ha vinto, poi salva la partita nell’archivio.';
+    const winners = outcome === 'won' ? '' : `<label>Chi ha vinto</label><div class="chips grid3">${game.players.map((_, p) => p === game.me && outcome === 'wrong' ? '' : chip('winner', p, pl(p), f.winner === p)).join('')}${chip('winner', -1, 'Nessuno / non so', f.winner === -1)}</div>`;
+    d.innerHTML = `<form method="dialog"><h2>${title}</h2><p class="msg">${intro}</p>
+      ${deck.cats.map((cat, j) => `<label>${CATEGORY_SINGULAR[j]} nella busta</label><div class="chips grid3">${cat.map((n, i) => { const c = deck.offsets[j] + i; return chip('s' + j, c, label(c), f.solution[j] === c); }).join('')}</div>`).join('')}
+      ${winners}
+      <label>Avversari</label><div class="chips grid3">${[['bot', 'Bot'], ['persone', 'Persone'], ['misti', 'Misti']].map(([v, t]) => chip('opp', v, t, f.opponents === v)).join('')}</div>
+      <p class="muted tiny" id="finishWarn"></p>
+      <div class="row actions"><button value="no">Annulla</button><button value="yes" class="primary">Salva partita</button></div></form>`;
+    const sol = f.solution.join(), okSol = !sols.length || sols.some(x => x.cards.join() === sol);
+    $('finishWarn').textContent = outcome === 'wrong' && accused && accused.join() === sol ? 'La soluzione deve essere diversa da quella che hai accusato.'
+      : okSol ? '' : 'Attenzione: questa soluzione non è compatibile con gli eventi registrati, quindi qualche turno è sbagliato. Puoi salvarla comunque.';
+    d.querySelectorAll('[data-f]').forEach(b => b.onclick = () => {
+      const k = b.dataset.f, v = b.dataset.v;
+      if (k === 'winner') f.winner = +v; else if (k === 'opp') f.opponents = v; else f.solution[+k[1]] = +v;
+      draw();
+    });
+  };
+  draw();
+  d.returnValue = '';
+  d.onclose = async () => {
+    if (d.returnValue !== 'yes') return;
+    if (outcome === 'wrong' && accused && accused.join() === f.solution.join()) return notify('La soluzione deve essere diversa da quella che hai accusato.', 'Soluzione non valida');
+    const turns = outcome === 'wrong' && accused ? [...game.turns, {type: 'accuse', ask: game.me, cards: accused.slice()}] : game.turns;
+    const {players, pieces, me, counts, own, deck: dk} = game;
+    const entry = {date: new Date().toISOString(), players, pieces, me, counts, own, deck: dk, turns, solution: f.solution, winner: f.winner,
+      myAccusation: outcome ? {cards: accused, correct: outcome === 'won'} : null, opponents: f.opponents,
+      consistent: !sols.length || sols.some(x => x.cards.join() === f.solution.join())};
+    const archive = loadArchive(); archive.push(entry);
+    game.opponents = f.opponents; save();
+    if (!saveArchive(archive)) return notify('Non è stato possibile salvare l’archivio su questo dispositivo.', 'Archivio non disponibile');
+    if (await ask(`Partita salvata (${archive.length} nell’archivio). Vuoi iniziarne una nuova con gli stessi giocatori?`, {title: 'Partita salvata', ok: 'Nuova partita', cancel: 'Non ora'}))
+      newGame();
+    else if (tab === 'setup') renderSetup();
+  };
+  d.showModal();
+}
+function newGame() { game = {...game, turns: [], own: [], rooms: []}; setupDraft = null; recordDraft = null; edit = -1; calculate(); show('setup'); window.scrollTo(0, 0); }
+function archivePanel() {
+  const a = loadArchive(), name = (g, p) => (p >= 0 ? g.players[p] : 'nessuno');
+  const names = g => [...g.deck.suspects, ...g.deck.weapons, ...g.deck.rooms];
+  return `<div class="panel"><h2>Partite giocate (${a.length})</h2><p class="muted tiny">Salvate solo su questo dispositivo. Esportale per tenerne una copia o per analizzarle.</p>
+    ${a.slice(-8).reverse().map(g => `<div class="turn tiny"><b>${new Date(g.date).toLocaleDateString('it-IT')}</b> · vince ${esc(name(g, g.winner))} · ${g.solution.map(c => esc(names(g)[c])).join(' · ')} · ${g.turns.length} eventi${g.consistent ? '' : ' · <span class="gold">incoerente</span>'}</div>`).join('') || '<p class="muted tiny">Nessuna partita salvata.</p>'}
+    <div class="row" style="margin-top:8px"><button type="button" onclick="finishGame()">Registra fine partita</button><button type="button" onclick="exportArchive()" ${a.length ? '' : 'disabled'}>Esporta archivio</button><button type="button" class="danger" onclick="clearArchive()" ${a.length ? '' : 'disabled'}>Svuota</button></div></div>`;
+}
+function exportArchive() {
+  const blob = new Blob([JSON.stringify(loadArchive(), null, 2)], {type: 'application/json'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'deducto-archivio.json'; a.click(); URL.revokeObjectURL(a.href);
+}
+async function clearArchive() {
+  if (!await ask(`Le ${loadArchive().length} partite salvate verranno cancellate da questo dispositivo. Esportale prima se vuoi tenerle.`, {title: 'Svuotare l’archivio?', ok: 'Svuota', danger: true})) return;
+  saveArchive([]); renderSetup();
+}
+// When the solution is certain but the accusation must wait: suggestions that teach the others nothing about the envelope.
+function decoyAdvice(r) {
+  const deck = D(), env = r.solutions[0].cards, mine = c => game.own.includes(c);
+  const maybeEnv = c => r.envCount[c] > 0;
+  const held = c => r.ownCounts.some((row, q) => q !== game.me && row[c] === r.total);
+  const all = j => deck.cats[j].map((_, i) => deck.offsets[j] + i);
+  const rooms = game.rooms.length ? game.rooms : all(2);
+  const best = list => list.filter(c => !maybeEnv(c)).sort((a, b) => (mine(b) - mine(a)) || (held(b) - held(a)))[0];
+  const note = '<p class="notice tiny">Se puoi accusare in questo turno, accusa. Queste ipotesi servono solo se devi aspettare, per esempio perché devi ancora raggiungere una stanza: non nominano mai le carte della soluzione, così chi ascolta non impara niente sulla busta.</p>';
+  const pick = game.rooms.length ? '' : '<p class="muted tiny">Seleziona le stanze raggiungibili: nell’ipotesi la stanza è quella in cui ti trovi.</p>';
+  const room = best(rooms);
+  if (room == null) return note + `<p class="tiny">Tra le stanze selezionate c'è solo ${label(env[2])}, la stanza del delitto: un'ipotesi lì senza risposta la tradirebbe. Accusa subito o spostati in un'altra stanza.</p>`;
+  const card = (cards, title, text) => `<div class="strategy"><small>${title}</small><h3>${cardList(cards)}</h3><p class="tiny">${text}</p><button style="margin-top:7px" onclick="useMove(${cards.join(',')})">Usa ipotesi</button></div>`;
+  const bluff = [best(all(0)), best(all(1)), room];
+  const n = bluff.filter(mine).length;
+  let html = note + pick + card(bluff, 'DEPISTAGGIO · BLUFF', n === 3
+    ? 'Sono tutte carte tue: nessuno potrà rispondere. Chi non conosce la tua mano può pensare che siano nella busta.'
+    : n ? `${n === 1 ? 'Una carta è tua' : 'Due carte sono tue'}: risponderà solo chi ha le altre, e la busta resta un segreto. Chi non conosce la tua mano può pensare che le tue carte siano nella busta.`
+      : 'Nessuna di queste carte è nella busta: chi risponde non rivela niente di utile agli altri.');
+  const lead = leadingRival(r), sus = lead ? game.pieces?.[lead.player] ?? -1 : -1;
+  if (sus >= 0 && !maybeEnv(sus)) {
+    const far = rooms.filter(c => !maybeEnv(c)).map(c => ({c, d: roomDistance(cardName(c), cardName(env[2])) ?? 0})).sort((a, b) => b.d - a.d)[0].c;
+    const move = [sus, bluff[1], far];
+    if (move.join() !== bluff.join()) html += card(move, `DEPISTAGGIO · ALLONTANA ${esc(playerName(lead.player)).toUpperCase()}`,
+      `${pl(lead.player)} è l'avversario più vicino alla soluzione: nominandolo, la sua pedina finisce in ${label(far)}, lontano da ${label(env[2])}. Nessuna carta della soluzione viene nominata.`);
+  }
+  return html;
 }
 function roomChange(c, v) { game.rooms = v ? [...new Set([...game.rooms, c])] : game.rooms.filter(x => x !== c); calculate(true); }
 
@@ -573,7 +678,8 @@ function renderSetup() {
     <button type="button" id="classicDeck">Ripristina armi e stanze classiche</button>
   </details>
   <details class="panel"><summary>Modello comportamentale (sperimentale)</summary><label><input id="beh" type="checkbox" ${game.behavior ? 'checked' : ''}> Usa pesi comportamentali</label><p class="muted tiny">Le ipotesi che contengono molte carte proprie possono ricevere un peso minore. Nessun peso annulla una distribuzione logicamente possibile. Le ripetizioni identiche contano una volta.</p>${[0, 1, 2, 3].map(i => `<label>${i} carte proprie — peso relativo (0,001–1)</label><input id="w${i}" type="number" min="0.001" max="1" step="0.001" value="${game.weights[i]}">`).join('')}<button id="saveBehavior">Applica modello</button></details>
-  <div class="panel"><h2>Nuova partita</h2><p class="muted tiny">Cancella eventi e carte in mano, tiene giocatori e mazzo.</p><button onclick="resetGame()">Azzera</button></div>`;
+  ${archivePanel()}
+  <div class="panel"><h2>Nuova partita</h2><p class="muted tiny">Cancella eventi e carte in mano, tiene giocatori e mazzo. Per salvare prima la partita usa “Registra fine partita”.</p><button onclick="resetGame()">Azzera</button></div>`;
 
   const root = $('setup'), rerender = () => { const y = window.scrollY; renderSetup(); window.scrollTo(0, y); };
   const sync = () => { s.players = s.pieces.map(k => s.deck.suspects[k]); };
