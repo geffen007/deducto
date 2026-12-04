@@ -121,11 +121,11 @@ function calculate(keep = false) {
   if (keep) $('dashboard').classList.add('updating'); else { renderDashboard(); renderNotebook(); }
   const fallback = () => setTimeout(() => {
     if (id !== revision) return;
-    try { applyResult({ok: true, result: solve(game)}); } catch (e) { applyResult({ok: false, error: e.message, turn: e.turn}); }
+    try { applyResult({ok: true, result: solve(game)}); } catch (e) { applyResult({ok: false, error: e.message, turn: e.turn, fixable: e.fixable}); }
   }, 20);
   try {
     const code = $('engine-code').textContent;
-    worker = new Worker(URL.createObjectURL(new Blob([code + '\nonmessage=e=>{try{postMessage({ok:true,result:solve(e.data)})}catch(e){postMessage({ok:false,error:e.message,turn:e.turn})}}'], {type: 'text/javascript'})));
+    worker = new Worker(URL.createObjectURL(new Blob([code + '\nonmessage=e=>{try{postMessage({ok:true,result:solve(e.data)})}catch(e){postMessage({ok:false,error:e.message,turn:e.turn,fixable:e.fixable})}}'], {type: 'text/javascript'})));
     worker.onmessage = e => { if (id !== revision) return; applyResult(e.data); worker.terminate(); worker = null; };
     worker.onerror = () => { if (id !== revision) return; worker.terminate(); worker = null; fallback(); };
     worker.postMessage(game);
@@ -136,10 +136,16 @@ function applyResult(r) {
   if (!r.ok) {
     $('status').textContent = r.error;
     if (r.turn > 0 && game.turns[r.turn - 1]) {
-      const b = document.createElement('button');
-      b.textContent = 'Correggi evento #' + r.turn; b.style.marginTop = '8px'; b.style.display = 'block';
-      b.onclick = () => editTurn(r.turn - 1);
-      $('status').append(b);
+      // If the turn cannot be remembered, deleting it is the same as a skipped turn: the deductions stay correct.
+      const i = r.turn - 1, row = document.createElement('div');
+      row.className = 'row'; row.style.marginTop = '8px';
+      row.innerHTML = `<button type="button">Correggi evento #${r.turn}</button><button type="button" class="danger">Elimina evento #${r.turn}</button>
+        <p class="muted tiny" style="flex-basis:100%">${r.fixable
+          ? "Se non ricordi bene quel turno, eliminalo: l'app va avanti come se fosse stato saltato."
+          : "Eliminarlo non basta: l'errore è anche in un turno precedente. Controlla lo Storico; eliminare un turno di cui non sei sicuro è sempre corretto, come se fosse stato saltato."}</p>`;
+      const [fix, del] = row.querySelectorAll('button');
+      fix.onclick = () => editTurn(i); del.onclick = () => deleteTurn(i);
+      $('status').append(row);
     }
     result = null;
   } else {
@@ -367,8 +373,9 @@ function renderRecord() {
   const summary = t.type === 'accuse' ? `${pl(t.ask)} accusa ${cardList(t.cards)}`
     : t.type === 'seen' ? `${pl(t.reply)} ha ${t.seen.length ? cardList([...t.seen].sort((a, b) => a - b)) : 'tocca le carte viste'}`
     : `${pl(t.ask)} chiede ${cardList(t.cards)} → ${t.reply < 0 ? 'nessuno risponde' : 'risponde ' + who(t.reply) + (t.card != null ? ' (' + label(t.card) + ')' : '')}`;
-  $('recordFoot').innerHTML = `<div class="sum tiny">${summary}</div><div class="row nowrap"><button class="primary" id="submitTurn" ${ready ? '' : 'disabled'}>${edit >= 0 ? 'Salva modifica' : 'Registra'}</button><button id="cancelTurn">Annulla</button></div>`;
+  $('recordFoot').innerHTML = `<div class="sum tiny">${summary}</div><div class="row nowrap"><button class="primary" id="submitTurn" ${ready ? '' : 'disabled'}>${edit >= 0 ? 'Salva modifica' : 'Registra'}</button>${edit >= 0 ? '<button id="deleteTurn" class="danger">Elimina</button>' : ''}<button id="cancelTurn">Annulla</button></div>`;
   $('cancelTurn').onclick = cancelRecord;
+  if ($('deleteTurn')) $('deleteTurn').onclick = () => deleteTurn(edit);
   if (focusReply) { focusReply = false; $('replyLabel')?.scrollIntoView({block: 'start'}); window.scrollBy(0, -70); }
   d.querySelectorAll('[data-combo]').forEach(b => b.onclick = () => { t.cards = b.dataset.combo.split(',').map(Number); t.card = null; renderRecord(); });
   d.querySelectorAll('[data-type]').forEach(b => b.onclick = () => { t.type = b.dataset.type; t.card = null; t.seen = null; renderRecord(); });
@@ -458,7 +465,12 @@ function editTurn(i) { edit = i; recordDraft = clone(game.turns[i]); show('recor
 async function deleteTurn(i) {
   const x = describe(game.turns[i], false);
   if (!await ask(x.title + '\n' + x.body, {title: 'Eliminare l’evento #' + (i + 1) + '?', ok: 'Elimina', danger: true})) return;
-  game.turns.splice(i, 1); calculate(); renderHistory();
+  game.turns.splice(i, 1);
+  if (edit === i) { edit = -1; recordDraft = null; }
+  else if (edit > i) edit--;
+  calculate();
+  if (tab === 'record' && edit < 0) show('dashboard'); else if (tab === 'history') renderHistory();
+  toast(`Evento #${i + 1} eliminato`);
 }
 function exportGame() {
   const blob = new Blob([JSON.stringify(game, null, 2)], {type: 'application/json'});
