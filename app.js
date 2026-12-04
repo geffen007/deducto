@@ -101,8 +101,10 @@ function show(t) {
   tab = t;
   document.querySelectorAll('main>section').forEach(e => e.classList.toggle('hidden', e.id !== t));
   document.querySelectorAll('[data-tab]').forEach(e => e.classList.toggle('active', e.dataset.tab === t));
-  $('mainFoot').classList.toggle('hidden', t === 'record'); $('recordFoot').classList.toggle('hidden', t !== 'record');
-  document.body.classList.toggle('recording', t === 'record');
+  // Turno and Partita have their own bottom bar (summary + main action) instead of the global one.
+  const form = t === 'record' || t === 'setup';
+  $('mainFoot').classList.toggle('hidden', form); $('recordFoot').classList.toggle('hidden', !form);
+  document.body.classList.toggle('recording', form);
   ({record: renderRecord, setup: renderSetup, history: renderHistory, notebook: renderNotebook, dashboard: renderDashboard})[t]();
 }
 
@@ -555,8 +557,7 @@ function renderSetup() {
     <div class="tiles">${catalog.filter(n => !s.players.includes(n)).map(n => tile(n, 'data-extra', '', extras.includes(n) ? 'on' : 'off')).join('')}</div></div>` : ''}
   <div class="panel">${step(needExtras > 0 ? 3 : 2, 'Le tue carte', s.own.length === s.counts[s.me])}
     <p class="muted tiny">${N ? 'Sei ' + dot(s.players[s.me]) + esc(s.players[s.me]) + ': ' : ''}seleziona le ${s.counts[s.me] ?? 0} carte che hai in mano (${s.own.length}/${s.counts[s.me] ?? 0}).</p>
-    ${info.cats.map((cat, k) => `<fieldset><legend>${CATEGORY_TITLES[k]}</legend><div class="chips">${cat.map(n => { const c = j++; return n ? `<button type="button" class="chip${s.own.includes(c) ? ' active' : ''}" data-own="${c}" aria-pressed="${s.own.includes(c)}">${k === 0 ? dot(n) : icon(n)}${esc(n)}</button>` : ''; }).join('')}</div></fieldset>`).join('')}
-    <button id="saveSetup" class="primary wide">Salva e inizia</button>
+    ${info.cats.map((cat, k) => `<label>${CATEGORY_TITLES[k]}</label><div class="chips grid3">${cat.map(n => { const c = j++; return n ? `<button type="button" class="chip${s.own.includes(c) ? ' active' : ''}" data-own="${c}" aria-pressed="${s.own.includes(c)}">${k === 0 ? dot(n) : icon(n)}${esc(n)}</button>` : ''; }).join('')}</div>`).join('')}
   </div>
   <details class="panel"><summary>Armi e stanze</summary>
     <p class="muted tiny">Cambia nomi e numero di armi e stanze se la tua edizione è diversa.</p>
@@ -638,7 +639,19 @@ function renderSetup() {
     s.own = s.own.filter(c => c < o); s.rooms = []; s.counts = dealCounts(N, deckInfo(s).total - 3); rerender();
   };
   root.querySelectorAll('[data-own]').forEach(e => e.onclick = () => { const c = +e.dataset.own; s.own = s.own.includes(c) ? s.own.filter(x => x !== c) : [...s.own, c]; rerender(); });
+  // Bottom bar: what is still missing, and the single save button.
+  const missing = [];
+  if (N < LIMITS.players[0]) missing.push(`giocatori ${N}/${LIMITS.players[0]}+`);
+  if (needExtras > 0 && extras.length !== needExtras) missing.push(`altri personaggi ${extras.length}/${needExtras}`);
+  if (dealt !== toDeal) missing.push(`carte distribuite ${dealt}/${toDeal}`);
+  if (N && s.own.length !== s.counts[s.me]) missing.push(`le tue carte ${s.own.length}/${s.counts[s.me]}`);
+  const ok = !missing.length;
+  $('recordFoot').innerHTML = `<div class="sum tiny">${ok
+      ? `${N} giocatori · sei ${dot(s.players[s.me])}${esc(s.players[s.me])} · ${s.own.map(c => (info.catOf(c) === 0 ? dot(info.names[c]) : icon(info.names[c])) + esc(info.names[c])).join(' · ')}`
+      : '<span class="gold">Manca:</span> ' + missing.join(' · ')}</div>
+    <div class="row nowrap"><button class="primary" id="saveSetup">Salva e inizia</button><button id="cancelSetup">Annulla</button></div>`;
   $('saveSetup').onclick = () => saveSetup(s);
+  $('cancelSetup').onclick = () => { setupDraft = null; show('dashboard'); };
   $('saveBehavior').onclick = () => {
     const weights = [0, 1, 2, 3].map(i => +$('w' + i).value);
     if (weights.some(x => !(x >= .001 && x <= 1))) return notify('Ogni peso deve essere tra 0,001 e 1.', 'Pesi non validi');
