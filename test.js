@@ -132,7 +132,10 @@ console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia 
   const demoGame = {...demo, turns: [...demo.turns, {type: 'accuse', ask: 1, cards: [0, 6, 15]}]};
   assert.throws(() => S(demoGame), e => e.turn === demo.turns.length + 1 && e.fixable === true);
   assert.throws(() => S(demoGame), e => /unica soluzione/.test(e.reasons.join()));
-  assert.throws(() => S({...demo, turns: [{type: 'seen', reply: 1, card: 13}]}), /tua carta/);
+  assert.throws(() => S({...demo, turns: [{type: 'seen', reply: 1, card: 13}]}), e => e.turn === 1 && e.fixable === true && /tua carta/.test(e.reasons[0]));
+  // I pass while holding one of the asked cards: the event is pointed at, explained and removable.
+  assert.throws(() => S({...demo, turns: [...demo.turns, {ask: 5, reply: 1, cards: [0, 10, 12], card: null}]}),
+    e => e.turn === demo.turns.length + 1 && e.fixable === true && /tocca a te rispondere prima di Adler/.test(e.reasons[0]));
   console.log('OK: accuse sbagliate e carte viste confrontate con enumerazione completa.');
 }
 // Rivals: an opponent who asks the solution and gets no answer knows it; a wrong accusation eliminates.

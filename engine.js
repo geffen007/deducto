@@ -34,6 +34,14 @@ function solve(game) {
   const {players, me, own, turns, counts} = game;
   const N = players.length, D = deckInfo(game), T = D.total;
   const fail = msg => { throw Error(msg); };
+  // An event that is impossible by itself: point at it, explain why, and say whether removing it is enough.
+  const who = p => (p === me ? 'tu' : players[p]), nm = c => D.names[c], list = cs => cs.map(nm).join(', ');
+  const bad = (idx, reason) => {
+    const e = Error(`Evento #${idx + 1} impossibile.`);
+    e.turn = idx + 1; e.reasons = [reason];
+    try { e.fixable = solve({...game, turns: turns.filter((_, i) => i !== idx), countOnly: true}).total > 0; } catch (x) { e.fixable = false; }
+    throw e;
+  };
   const isCard = c => Number.isInteger(c) && c >= 0 && c < T;
   if (D.sizes.some(s => s < 1)) fail('Ogni categoria deve avere almeno una carta.');
   if (N < 3 || N > MAX_PLAYERS || counts.length !== N || counts.some(c => !Number.isInteger(c) || c < 0) ||
@@ -55,8 +63,8 @@ function solve(game) {
       // A card seen by chance (a hand shown by mistake, a card dropped…): that player holds it.
       const {reply: p, card} = t;
       if (!Number.isInteger(p) || p < 0 || p >= N || !isCard(card)) fail('Evento ' + num + ' non valido.');
-      if (p === me) { if (!ownSet.has(card)) fail('Evento ' + num + ': la carta non è tua.'); }
-      else { if (ownSet.has(card)) fail('Evento ' + num + ': è una tua carta.'); required[p].add(card); }
+      if (p === me) { if (!ownSet.has(card)) bad(idx, `Carta vista in mano tua, ma ${nm(card)} non è tra le tue carte.`); }
+      else { if (ownSet.has(card)) bad(idx, `${nm(card)} è una tua carta: non può essere in mano a ${who(p)}.`); required[p].add(card); }
       return;
     }
     if (type === 'accuse') {
@@ -75,19 +83,20 @@ function solve(game) {
     for (let k = 1; k < N; k++) {
       const p = (ask + k) % N;
       if (p === reply) break;
-      if (p === me && ownHit) fail('Turno ' + num + ': avresti dovuto rispondere.');
+      if (p === me && ownHit) bad(idx, `Hai ${list(cards.filter(c => ownSet.has(c)))}, una delle carte chieste da ${who(ask)}: ` +
+        (reply < 0 ? 'nessuno ha risposto, ma avresti dovuto rispondere tu.' : `nell'ordine di gioco tocca a te rispondere prima di ${who(reply)}.`));
       for (const c of cards) allow[p][c] = false;
     }
-    if (reply === me && !ownHit) fail('Turno ' + num + ': non possiedi carte richieste.');
+    if (reply === me && !ownHit) bad(idx, `Hai risposto tu, ma non hai nessuna delle carte chieste (${list(cards)}).`);
     if (reply >= 0 && reply !== me) {
       const unknownCards = cards.filter(c => !ownSet.has(c));
-      if (!unknownCards.length) fail('Turno ' + num + ': risposta impossibile.');
+      if (!unknownCards.length) bad(idx, `${who(reply)} ha risposto, ma le carte chieste (${list(cards)}) sono tutte tue.`);
       groups[reply].push({num, cards: unknownCards});
     }
     if (card !== null && card !== undefined && card !== -1) {
-      if (reply < 0 || !cards.includes(card)) fail('Carta mostrata non valida al turno ' + num);
-      if (reply === me) { if (!ownSet.has(card)) fail('Carta mostrata non tua.'); shown[ask].add(card); }
-      else { if (ownSet.has(card)) fail('Un avversario ha mostrato una tua carta.'); required[reply].add(card); }
+      if (reply < 0 || !cards.includes(card)) bad(idx, reply < 0 ? 'C’è una carta mostrata, ma nessuno ha risposto.' : `La carta mostrata (${nm(card)}) non è tra le tre chieste.`);
+      if (reply === me) { if (!ownSet.has(card)) bad(idx, `Hai mostrato ${nm(card)}, ma non è tra le tue carte.`); shown[ask].add(card); }
+      else { if (ownSet.has(card)) bad(idx, `${who(reply)} ha mostrato ${nm(card)}, ma è una tua carta.`); required[reply].add(card); }
     }
     if (ask !== me) behavior[ask].push(cards.filter(c => !ownSet.has(c)));
   });
