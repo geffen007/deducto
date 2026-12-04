@@ -349,6 +349,13 @@ function renderRecord() {
     const tip = t.reply === game.me ? showAdvice(t.ask, choices, edit) : null;
     if (t.reply >= 0) shownHtml = `<label>Carta mostrata${mustKnow ? '' : ' (se conosciuta)'}</label>${tip ? `<p class="notice tiny">Consiglio: mostra <b>${label(tip.card)}</b>. ${tip.why}</p>` : ''}<div class="chips">${mustKnow ? '' : chip('card', -1, 'Sconosciuta', t.card == null)}${choices.map(c => chip('card', c, (tip?.card === c ? '★ ' : '') + cardName(c), t.card === c, deck.catOf(c) === 0)).join('')}</div><p class="muted tiny">${!choices.length ? 'Nessuna carta compatibile: controlla chi ha risposto.' : mustKnow ? (t.reply === game.me ? 'Indica la carta che hai mostrato.' : 'Hai visto la carta: selezionala.') : 'Se non hai visto la carta, lascia “Sconosciuta”.'}</p>`;
     ready = !(mustKnow && t.card == null);
+    // Impossible answers caught before recording: I pass while holding an asked card; a reply nobody can give.
+    const mine = t.cards.filter(c => game.own.includes(c));
+    const iPass = t.ask !== game.me && mine.length && skips.length && order.slice(0, order.indexOf(t.reply) < 0 ? order.length : order.indexOf(t.reply)).includes(game.me);
+    let problem = '';
+    if (iPass) problem = `Hai ${mine.map(label).join(', ')}: nell'ordine di gioco rispondi tu ${t.reply < 0 ? 'e non “Nessuno”' : 'prima di ' + pl(t.reply)}. Seleziona te come primo che risponde.`;
+    else if (t.reply >= 0 && !choices.length) problem = t.reply === game.me ? 'Non hai nessuna delle carte chieste: non puoi essere tu a rispondere.' : `Le carte chieste sono tutte tue: ${pl(t.reply)} non può rispondere.`;
+    if (problem) { ready = false; shownHtml = `<p class="notice tiny error-note">${problem}</p>` + shownHtml; }
     body = `<label>Chi formula l'ipotesi?</label><div class="chips grid3">${playerChips('ask', game.players.map((_, i) => i), t.ask)}</div>
       ${recentHtml}
       ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips grid3">${cardChips(j, 'c' + j, t.cards[j])}</div>`).join('')}
