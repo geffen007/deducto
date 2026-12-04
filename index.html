@@ -759,6 +759,9 @@ function defaultRecord() {
 function renderRecord() {
   const t = recordDraft || defaultRecord(); recordDraft = t;
   t.type = typeOf(t);
+  // A seen card has no combination: give it one, used if the type is switched.
+  if (!Array.isArray(t.cards)) t.cards = defaultRecord().cards;
+  if (t.ask == null) t.ask = defaultRecord().ask;
   const d = $('record'), N = game.players.length, deck = D();
   const chip = (k, v, text, on, color) => `<button type="button" class="chip${on ? ' active' : ''}" data-k="${k}" data-v="${v}" aria-pressed="${on}">${color ? dot(text) : icon(text)}${esc(text)}</button>`;
   const playerChips = (k, list, sel) => list.map(i => chip(k, i, playerName(i), i === sel, true)).join('');
@@ -792,11 +795,14 @@ function renderRecord() {
   } else {
     const opponents = game.players.map((_, i) => i).filter(i => i !== game.me);
     if (!opponents.includes(t.reply)) t.reply = opponents[0];
-    if (t.card != null && game.own.includes(t.card)) t.card = null;
-    ready = t.card != null;
-    body = `<p class="notice tiny">Hai visto per caso una carta di un avversario (mano scoperta, carta caduta…): da ora è certa.</p>
-      <label>Di chi è la carta?</label><div class="chips">${playerChips('reply', opponents, t.reply)}</div>
-      ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips">${cardChips(j, 'card', t.card, c => game.own.includes(c))}</div>`).join('')}`;
+    // Several cards of the same player can be recorded at once: one event per card.
+    t.seen = (t.seen || (t.card != null ? [t.card] : [])).filter(c => !game.own.includes(c));
+    ready = t.seen.length > 0;
+    const seenChips = j => deck.cats[j].map((_, i) => { const c = deck.offsets[j] + i; return game.own.includes(c) ? '' : chip('seen', c, cardName(c), t.seen.includes(c), j === 0); }).join('');
+    body = `<p class="notice tiny">Hai visto per caso carte di un avversario (mano scoperta, carta caduta…): da ora sono certe. Puoi selezionarne più di una.</p>
+      <label>Di chi sono le carte?</label><div class="chips">${playerChips('reply', opponents, t.reply)}</div>
+      ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips">${seenChips(j)}</div>`).join('')}
+      <p class="muted tiny">${t.seen.length ? 'Selezionate: ' + t.seen.length + (t.seen.length > 1 ? ' carte, registrate come eventi separati.' : ' carta.') : 'Tocca le carte che hai visto.'}</p>`;
   }
   const y = window.scrollY;
   d.innerHTML = `<div class="panel"><h2>${edit >= 0 ? 'Modifica evento #' + (edit + 1) : 'Registra'}</h2>
@@ -806,18 +812,18 @@ function renderRecord() {
   window.scrollTo(0, y);
   if (focusReply) { focusReply = false; $('replyLabel')?.scrollIntoView({block: 'start'}); window.scrollBy(0, -70); }
   d.querySelectorAll('[data-combo]').forEach(b => b.onclick = () => { t.cards = b.dataset.combo.split(',').map(Number); t.card = null; renderRecord(); });
-  d.querySelectorAll('[data-type]').forEach(b => b.onclick = () => { t.type = b.dataset.type; t.card = null; renderRecord(); });
+  d.querySelectorAll('[data-type]').forEach(b => b.onclick = () => { t.type = b.dataset.type; t.card = null; t.seen = null; renderRecord(); });
   d.querySelectorAll('[data-k]').forEach(b => b.onclick = () => {
     const k = b.dataset.k, v = +b.dataset.v;
-    if (k === 'ask') { t.ask = v; if (t.type === 'suggest') t.card = null; } else if (k === 'reply') { t.reply = v; if (t.type === 'suggest') t.card = null; } else if (k === 'card') t.card = v < 0 ? null : v; else t.cards[+k[1]] = v;
+    if (k === 'ask') { t.ask = v; if (t.type === 'suggest') t.card = null; } else if (k === 'reply') { t.reply = v; if (t.type === 'suggest') t.card = null; } else if (k === 'card') t.card = v < 0 ? null : v; else if (k === 'seen') t.seen = t.seen.includes(v) ? t.seen.filter(x => x !== v) : [...t.seen, v]; else t.cards[+k[1]] = v;
     renderRecord();
   });
   $('submitTurn').onclick = () => {
-    const turn = t.type === 'accuse' ? {type: 'accuse', ask: t.ask, cards: t.cards.slice()}
-      : t.type === 'seen' ? {type: 'seen', reply: t.reply, card: t.card}
-      : {ask: t.ask, reply: t.reply, cards: t.cards.slice(), card: t.reply < 0 ? null : t.card};
+    const events = t.type === 'accuse' ? [{type: 'accuse', ask: t.ask, cards: t.cards.slice()}]
+      : t.type === 'seen' ? [...t.seen].sort((a, b) => a - b).map(card => ({type: 'seen', reply: t.reply, card}))
+      : [{ask: t.ask, reply: t.reply, cards: t.cards.slice(), card: t.reply < 0 ? null : t.card}];
     const editing = edit >= 0;
-    if (editing) game.turns[edit] = turn; else game.turns.push(turn);
+    if (editing) game.turns.splice(edit, 1, ...events); else game.turns.push(...events);
     edit = -1; recordDraft = null; calculate();
     // A new suggestion by an opponent: stay here, ready for the next player. On my turn, show the recommended move.
     const next = (t.ask + 1) % N;
@@ -826,7 +832,8 @@ function renderRecord() {
       toast(`#${game.turns.length} registrato · ora tocca a ${pl(next)}`);
     } else {
       show('dashboard'); window.scrollTo(0, 0);
-      if (!editing) toast(t.type === 'suggest' ? `#${game.turns.length} registrato · tocca a te: ecco la mossa consigliata` : `#${game.turns.length} registrato`);
+      const n = game.turns.length, nums = events.length > 1 ? `#${n - events.length + 1}–#${n} registrati` : `#${n} registrato`;
+      if (!editing) toast(t.type === 'suggest' ? `${nums} · tocca a te: ecco la mossa consigliata` : nums);
     }
   };
 }
