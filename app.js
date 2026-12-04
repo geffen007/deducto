@@ -17,6 +17,25 @@ const SUSPECT_COLORS = {
 };
 const colorOf = name => SUSPECT_COLORS[name] || '#e4b46c';
 const dot = name => `<span class="dot" style="--c:${colorOf(name)}"></span>`;
+// Original line icons for the classic weapons and rooms (24×24, drawn with the current colour).
+const CARD_ICONS = {
+  'Pugnale': '<path d="M12 2l2 3v9h-4V5z"/><path d="M7 14h10M12 14v5"/><circle cx="12" cy="20.5" r="1.5"/>',
+  'Candeliere': '<path d="M12 2c1.6 2 1.6 3.2 0 4.4-1.6-1.2-1.6-2.4 0-4.4z"/><path d="M10.5 7h3v6h-3zM7 13h10M12 13v6M8 21h8M10 19h4"/>',
+  'Corda': '<circle cx="12" cy="10" r="7"/><circle cx="12" cy="10" r="3.5"/><path d="M12 17c0 2.5 2 4.5 6 4.5"/>',
+  'Tubo di piombo': '<path d="M4 17.5L15.5 6l2.5 2.5L6.5 20z"/><path d="M14 4.5l5.5 5.5M5 16l3 3"/>',
+  'Chiave inglese': '<path d="M14.5 3.2a5 5 0 0 0-4.3 6.6L3.6 16.4a2 2 0 0 0 2.9 2.9l6.6-6.6a5 5 0 0 0 6.6-4.3l-3.2 1.4-2.4-2.4z"/>',
+  'Pistola': '<path d="M3 6.5h17v4.5H3zM7 11l-2.5 9h4.5l2-9"/><path d="M10.5 11c0 2.2 1.2 3.5 3.5 3.5M20 6.5V5"/>',
+  'Cucina': '<path d="M5 10h14v6a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4zM2.5 11H5M19 11h2.5"/><path d="M9.5 3c-1 1.2 1 2.3 0 4.5M14 3c-1 1.2 1 2.3 0 4.5"/>',
+  'Sala da ballo': '<path d="M9 18V5.5l11-2.5v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
+  'Serra': '<path d="M7 14h10l-1.6 7H8.6zM12 14V7"/><path d="M12 9.5C8 9.5 6 7.5 6 4c4 0 6 2 6 5.5zM12 7c0-3.5 2-5 6-5 0 3.5-2 5-6 5z"/>',
+  'Sala da biliardo': '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="10.6" r="1.2"/><circle cx="12" cy="13.5" r="1.5"/>',
+  'Biblioteca': '<path d="M3.5 4h4v16h-4zM9.5 4h4v16h-4zM15.5 5.2l3.8-1 3.4 14.8-3.8 1z"/><path d="M3.5 8h4M9.5 16h4"/>',
+  'Studio': '<path d="M5 21h10M10 21l-2.5-7.5 6-6"/><path d="M12.5 4.5l6 6-3.5 1-3.5-3.5z"/>',
+  'Ingresso': '<path d="M6 21V3h12v18M3 21h18"/><circle cx="15" cy="12" r="1"/>',
+  'Salotto': '<path d="M4.5 11V8a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v3"/><path d="M2 12.5a2 2 0 0 1 4 0V14h12v-1.5a2 2 0 0 1 4 0V18H2zM5 18v2M19 18v2"/>',
+  'Sala da pranzo': '<path d="M6 3v6a2.5 2.5 0 0 0 5 0V3M8.5 3v18"/><path d="M16 21V3c2.5 2 3.5 5.5 3.5 10H16"/>',
+};
+const icon = name => CARD_ICONS[name] ? `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CARD_ICONS[name]}</svg>` : '';
 const LIMITS = {weapons: [6, 9], rooms: [9, 12], players: [3, 6]};
 const CATEGORY_TITLES = ['Personaggi', 'Armi', 'Stanze'], CATEGORY_SINGULAR = ['Personaggio', 'Arma', 'Stanza'];
 
@@ -54,7 +73,8 @@ const save = () => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(game
 
 const D = () => deckInfo(game);
 const cardName = c => D().names[c];
-const label = c => (D().catOf(c) === 0 ? dot(cardName(c)) : '') + esc(cardName(c));
+const mark = (c, n = cardName(c)) => (D().catOf(c) === 0 ? dot(n) : icon(n));
+const label = c => mark(c) + esc(cardName(c));
 const cardList = cs => cs.map(label).join(' · ');
 // "Marco (Scarlett)"; just "Scarlett" when the player is named after the piece.
 function playerName(p, g = game) {
@@ -290,7 +310,7 @@ function renderRecord() {
   const t = recordDraft || defaultRecord(); recordDraft = t;
   t.type = typeOf(t);
   const d = $('record'), N = game.players.length, deck = D();
-  const chip = (k, v, text, on, color) => `<button type="button" class="chip${on ? ' active' : ''}" data-k="${k}" data-v="${v}" aria-pressed="${on}">${color ? dot(text) : ''}${esc(text)}</button>`;
+  const chip = (k, v, text, on, color) => `<button type="button" class="chip${on ? ' active' : ''}" data-k="${k}" data-v="${v}" aria-pressed="${on}">${color ? dot(text) : icon(text)}${esc(text)}</button>`;
   const playerChips = (k, list, sel) => list.map(i => chip(k, i, playerName(i), i === sel, true)).join('');
   const cardChips = (j, k, sel, skip = () => false) => deck.cats[j].map((_, i) => { const c = deck.offsets[j] + i; return skip(c) ? '' : chip(k, c, cardName(c), sel === c, j === 0); }).join('');
   const recent = recentCombos().filter(cs => cs.join() !== t.cards.join());
@@ -482,13 +502,13 @@ function renderSetup() {
   let j = 0;
   $('setup').innerHTML = `
   <div class="panel">${step(1, 'Chi gioca', N >= 3)}
-    <p class="muted tiny">Tocca le pedine <b>nell'ordine di gioco</b> (chi risponde dopo chi). Tocca di nuovo una pedina per toglierla. Da 3 a 6 giocatori.</p>
+    <p class="muted tiny">Tocca le pedine <b>nell'ordine di gioco</b> (chi risponde dopo chi). Tocca di nuovo una pedina per toglierla. Da 3 a 6 giocatori: il numero si controlla al salvataggio.</p>
     <div class="tiles">${catalog.map(n => { const k = s.deck.suspects.indexOf(n), seat = k >= 0 ? s.pieces.indexOf(k) : -1; return tile(n, 'data-player', seat >= 0 ? seat + 1 : '', seat >= 0 ? 'on' : 'off'); }).join('')}</div>
-    ${N ? `<label>Ordine di gioco · tocca “Tu” sulla tua pedina</label>${s.players.map((p, i) => `<div class="prow">
-      <span class="seat">${i + 1}</span><span class="pname">${dot(p)}${esc(p)}</span>
+    ${N ? `<label>Ordine di gioco · trascina ⠿ per spostare, tocca “Tu” sulla tua pedina</label><div id="prows">${s.players.map((p, i) => `<div class="prow">
+      <span class="handle" data-drag="${i}" aria-hidden="true" title="Trascina per spostare">⠿</span><span class="seat">${i + 1}</span><span class="pname">${dot(p)}${esc(p)}</span>
       <button type="button" class="chip${i === s.me ? ' active' : ''}" data-me="${i}" aria-pressed="${i === s.me}">${i === s.me ? 'Sei tu' : 'Tu'}</button>
       <div class="moves"><button type="button" class="icon" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Sposta su ${esc(p)}">↑</button><button type="button" class="icon" data-down="${i}" ${i === N - 1 ? 'disabled' : ''} aria-label="Sposta giù ${esc(p)}">↓</button></div>
-    </div>`).join('')}` : ''}
+    </div>`).join('')}</div>` : ''}
     <details ${dealt === toDeal ? '' : 'open'}><summary>Carte per giocatore: ${dealt === toDeal ? s.counts.join(' · ') : '<span class="error">' + dealt + '/' + toDeal + '</span>'}</summary>
       <p class="muted tiny">Calcolate in automatico: cambiale solo se la distribuzione è diversa.</p>
       <div class="counts">${s.players.map((p, i) => `<label>${dot(p)}${esc(p)}<input type="number" min="0" max="${toDeal}" data-count="${i}" value="${s.counts[i]}"></label>`).join('')}</div>
@@ -500,7 +520,7 @@ function renderSetup() {
     <div class="tiles">${catalog.filter(n => !s.players.includes(n)).map(n => tile(n, 'data-extra', '', extras.includes(n) ? 'on' : 'off')).join('')}</div></div>` : ''}
   <div class="panel">${step(needExtras > 0 ? 3 : 2, 'Le tue carte', s.own.length === s.counts[s.me])}
     <p class="muted tiny">${N ? 'Sei ' + dot(s.players[s.me]) + esc(s.players[s.me]) + ': ' : ''}seleziona le ${s.counts[s.me] ?? 0} carte che hai in mano (${s.own.length}/${s.counts[s.me] ?? 0}).</p>
-    ${info.cats.map((cat, k) => `<fieldset><legend>${CATEGORY_TITLES[k]}</legend><div class="chips">${cat.map(n => { const c = j++; return n ? `<button type="button" class="chip${s.own.includes(c) ? ' active' : ''}" data-own="${c}" aria-pressed="${s.own.includes(c)}">${k === 0 ? dot(n) : ''}${esc(n)}</button>` : ''; }).join('')}</div></fieldset>`).join('')}
+    ${info.cats.map((cat, k) => `<fieldset><legend>${CATEGORY_TITLES[k]}</legend><div class="chips">${cat.map(n => { const c = j++; return n ? `<button type="button" class="chip${s.own.includes(c) ? ' active' : ''}" data-own="${c}" aria-pressed="${s.own.includes(c)}">${k === 0 ? dot(n) : icon(n)}${esc(n)}</button>` : ''; }).join('')}</div></fieldset>`).join('')}
     <button id="saveSetup" class="primary wide">Salva e inizia</button>
   </div>
   <details class="panel"><summary>Armi e stanze</summary>
@@ -515,15 +535,38 @@ function renderSetup() {
   const root = $('setup'), rerender = () => { const y = window.scrollY; renderSetup(); window.scrollTo(0, y); };
   const sync = () => { s.players = s.pieces.map(k => s.deck.suspects[k]); };
   const dropOwn = k => { s.own = s.own.filter(c => c !== k); };
-  const swap = (a, b) => {
-    for (const key of ['players', 'pieces', 'counts', 'orig']) [s[key][a], s[key][b]] = [s[key][b], s[key][a]];
-    if (s.me === a) s.me = b; else if (s.me === b) s.me = a;
+  // Moves the player at seat a to seat b, shifting the others.
+  const move = (a, b) => {
+    if (a === b) return;
+    for (const key of ['players', 'pieces', 'counts', 'orig']) s[key].splice(b, 0, s[key].splice(a, 1)[0]);
+    const seats = s.players.map((_, i) => i); seats.splice(b, 0, seats.splice(a, 1)[0]);
+    s.me = seats.indexOf(s.me);
     rerender();
   };
+  // Drag and drop with pointer events: works with mouse and touch; the row follows the finger.
+  root.querySelectorAll('[data-drag]').forEach(h => h.onpointerdown = ev => {
+    ev.preventDefault();
+    const from = +h.dataset.drag, rows = [...root.querySelectorAll('#prows .prow')], row = rows[from];
+    const tops = rows.map(r => r.getBoundingClientRect()), y0 = ev.clientY, height = tops[from].height;
+    let to = from;
+    h.setPointerCapture(ev.pointerId); row.classList.add('dragging');
+    h.onpointermove = e => {
+      const dy = e.clientY - y0, mid = tops[from].top + height / 2 + dy;
+      // Target seat: the original row whose centre is nearest to the dragged row's centre.
+      const dist = t => Math.abs(t.top + t.height / 2 - mid);
+      to = tops.reduce((best, t, i) => (dist(t) < dist(tops[best]) ? i : best), 0);
+      row.style.transform = `translateY(${dy}px)`;
+      rows.forEach((r, i) => { if (i === from) return; const shift = from < to && i > from && i <= to ? -height : from > to && i >= to && i < from ? height : 0; r.style.transform = shift ? `translateY(${shift}px)` : ''; });
+    };
+    h.onpointerup = h.onpointercancel = () => {
+      h.onpointermove = h.onpointerup = h.onpointercancel = null;
+      rows.forEach(r => { r.style.transform = ''; r.classList.remove('dragging'); });
+      move(from, to);
+    };
+  });
   root.querySelectorAll('[data-player]').forEach(e => e.onclick = () => {
     const name = e.dataset.player, k = s.deck.suspects.indexOf(name), seat = k >= 0 ? s.pieces.indexOf(k) : -1;
     if (seat >= 0) {
-      if (N <= 3) return notify('Servono almeno 3 giocatori: aggiungi prima un’altra pedina.');
       for (const key of ['pieces', 'orig']) s[key].splice(seat, 1);
       if (s.me === seat) { s.me = 0; s.own = []; } else if (s.me > seat) s.me--;
     } else {
@@ -548,8 +591,8 @@ function renderSetup() {
   });
   root.querySelectorAll('[data-me]').forEach(e => e.onclick = () => { const i = +e.dataset.me; if (i !== s.me) { s.me = i; s.own = []; } rerender(); });
   root.querySelectorAll('[data-count]').forEach(e => e.onchange = () => { s.counts[+e.dataset.count] = +e.value; rerender(); });
-  root.querySelectorAll('[data-up]').forEach(e => e.onclick = () => swap(+e.dataset.up, +e.dataset.up - 1));
-  root.querySelectorAll('[data-down]').forEach(e => e.onclick = () => swap(+e.dataset.down, +e.dataset.down + 1));
+  root.querySelectorAll('[data-up]').forEach(e => e.onclick = () => move(+e.dataset.up, +e.dataset.up - 1));
+  root.querySelectorAll('[data-down]').forEach(e => e.onclick = () => move(+e.dataset.down, +e.dataset.down + 1));
   $('autoDeal') && ($('autoDeal').onclick = () => { s.counts = dealCounts(N, toDeal); rerender(); });
   root.querySelectorAll('[data-deck]').forEach(e => e.onchange = () => { s.deck[e.dataset.deck][+e.dataset.i] = e.value.trim(); rerender(); });
   root.querySelectorAll('[data-add]').forEach(e => e.onclick = () => { deckEdit(s, +e.dataset.add, 'add'); rerender(); });
