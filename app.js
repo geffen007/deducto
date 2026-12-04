@@ -40,9 +40,11 @@ const LIMITS = {weapons: [6, 9], rooms: [9, 12], players: [3, 6]};
 const CATEGORY_TITLES = ['Personaggi', 'Armi', 'Stanze'], CATEGORY_SINGULAR = ['Personaggio', 'Arma', 'Stanza'];
 
 const dealCounts = (n, cards) => Array.from({length: n}, (_, i) => Math.floor(cards / n) + (i < cards % n ? 1 : 0));
+// Pieces of a new game (the engine's CLASSIC_DECK keeps the demo's characters).
+const DEFAULT_SUSPECTS = ['Scarlett', 'Plum', 'Peacock', 'Mustard', 'Green', 'Orchid'];
 const defaults = () => ({
-  players: CLASSIC_DECK.suspects.slice(), pieces: [0, 1, 2, 3, 4, 5], me: 0,
-  counts: dealCounts(6, 18), own: [], turns: [], rooms: [], behavior: false, weights: [1, .9, .8, .02], deck: clone(CLASSIC_DECK),
+  players: DEFAULT_SUSPECTS.slice(), pieces: [0, 1, 2, 3, 4, 5], me: 0,
+  counts: dealCounts(6, 18), own: [], turns: [], rooms: [], behavior: false, weights: [1, .9, .8, .02], deck: {...clone(CLASSIC_DECK), suspects: DEFAULT_SUSPECTS.slice()},
 });
 // Older saves have `labels` (21 fixed cards) and no pieces.
 function migrate(g) {
@@ -679,7 +681,7 @@ function renderSetup() {
   </details>
   <details class="panel"><summary>Modello comportamentale (sperimentale)</summary><label><input id="beh" type="checkbox" ${game.behavior ? 'checked' : ''}> Usa pesi comportamentali</label><p class="muted tiny">Le ipotesi che contengono molte carte proprie possono ricevere un peso minore. Nessun peso annulla una distribuzione logicamente possibile. Le ripetizioni identiche contano una volta.</p>${[0, 1, 2, 3].map(i => `<label>${i} carte proprie — peso relativo (0,001–1)</label><input id="w${i}" type="number" min="0.001" max="1" step="0.001" value="${game.weights[i]}">`).join('')}<button id="saveBehavior">Applica modello</button></details>
   ${archivePanel()}
-  <div class="panel"><h2>Nuova partita</h2><p class="muted tiny">Cancella eventi e carte in mano, tiene giocatori e mazzo. Per salvare prima la partita usa “Registra fine partita”.</p><button onclick="resetGame()">Azzera</button></div>`;
+  <div class="panel"><h2>Nuova partita</h2><p class="muted tiny">Cancella eventi e carte in mano e rimette le sei pedine classiche; armi e stanze restano. Per salvare prima la partita usa “Registra fine partita”.</p><button onclick="resetGame()">Azzera</button></div>`;
 
   const root = $('setup'), rerender = () => { const y = window.scrollY; renderSetup(); window.scrollTo(0, y); };
   const sync = () => { s.players = s.pieces.map(k => s.deck.suspects[k]); };
@@ -718,11 +720,15 @@ function renderSetup() {
     if (seat >= 0) {
       for (const key of ['pieces', 'orig']) s[key].splice(seat, 1);
       if (s.me === seat) { s.me = 0; s.own = []; } else if (s.me > seat) s.me--;
+      // The freed character becomes an extra: prefer a classic one that is missing from the deck.
+      const missing = DEFAULT_SUSPECTS.find(n => !s.deck.suspects.includes(n));
+      if (missing && !DEFAULT_SUSPECTS.includes(name)) { dropOwn(k); s.deck.suspects[k] = missing; }
     } else {
       if (N >= LIMITS.players[1]) return notify('Al massimo 6 giocatori: togline uno prima.');
       let slot = k;
       if (slot < 0) slot = s.deck.suspects.indexOf(null);
-      if (slot < 0) slot = s.deck.suspects.map((_, x) => x).filter(x => !s.pieces.includes(x)).pop();
+      // Otherwise replace an extra, a non-classic one first.
+      if (slot < 0) { const free = s.deck.suspects.map((_, x) => x).filter(x => !s.pieces.includes(x)); slot = free.find(x => !DEFAULT_SUSPECTS.includes(s.deck.suspects[x])) ?? free.pop(); }
       if (s.deck.suspects[slot] !== name) { dropOwn(slot); s.deck.suspects[slot] = name; }
       s.pieces.push(slot); s.orig.push(-1);
     }
@@ -797,8 +803,13 @@ async function saveSetup(s) {
   setupDraft = null; recordDraft = null; calculate(); show('dashboard');
 }
 async function resetGame() {
-  if (!await ask('Eventi registrati e carte in mano verranno cancellati. Giocatori e mazzo restano.', {title: 'Nuova partita?', ok: 'Azzera', danger: true})) return;
-  game = {...game, turns: [], own: [], rooms: []}; setupDraft = null; recordDraft = null; edit = -1; calculate(); show('setup');
+  if (!await ask(`Eventi registrati e carte in mano verranno cancellati. Le pedine tornano ${DEFAULT_SUSPECTS.join(', ')}; armi e stanze restano.`, {title: 'Nuova partita?', ok: 'Azzera', danger: true})) return;
+  // Keep my character if it is one of the default pieces.
+  const mine = game.players[game.me], me = Math.max(0, DEFAULT_SUSPECTS.indexOf(mine));
+  const deck = {...game.deck, suspects: DEFAULT_SUSPECTS.slice()};
+  game = {...game, deck, players: DEFAULT_SUSPECTS.slice(), pieces: [0, 1, 2, 3, 4, 5], me,
+    counts: dealCounts(6, deckInfo({deck}).total - 3), turns: [], own: [], rooms: []};
+  setupDraft = null; recordDraft = null; edit = -1; calculate(); show('setup'); window.scrollTo(0, 0);
 }
 
 // ---------- Global buttons ----------
