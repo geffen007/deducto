@@ -436,7 +436,7 @@ function conflictError(game) {
   const without = n > 1 && ok(game.turns.filter((_, i) => i !== hi - 1));
   const e = Error('Contraddizione al turno #' + hi + ': non è compatibile con i turni precedenti. ' +
     (without ? 'Senza il turno #' + hi + ' la partita torna coerente.' : "L'errore può essere in questo turno o in uno precedente."));
-  e.turn = hi;
+  e.turn = hi; e.fixable = without;
   return e;
 }
 

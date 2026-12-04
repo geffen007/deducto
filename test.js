@@ -130,7 +130,7 @@ console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia 
   }
   // Accusing the only remaining solution is a contradiction pointing at that event.
   const demoGame = {...demo, turns: [...demo.turns, {type: 'accuse', ask: 1, cards: [0, 6, 15]}]};
-  assert.throws(() => S(demoGame), e => e.turn === demo.turns.length + 1);
+  assert.throws(() => S(demoGame), e => e.turn === demo.turns.length + 1 && e.fixable === true);
   assert.throws(() => S({...demo, turns: [{type: 'seen', reply: 1, card: 13}]}), /tua carta/);
   console.log('OK: accuse sbagliate e carte viste confrontate con enumerazione completa.');
 }

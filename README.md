@@ -24,6 +24,7 @@ Aprire http://localhost:8080. Per installazione PWA su telefono, pubblicare la c
 - Quando devi mostrare una carta e ne hai più di una, l'app consiglia quella che chi chiede ha già visto, poi una già mostrata ad altri, poi una della categoria più numerosa.
 - Selezionare le stanze raggiungibili nel pannello Indagine; lasciare vuoto per tutte le stanze. Ogni ipotesi indica quante combinazioni ti aspetti di avere dopo la risposta ("da 12 a circa 4"): è la media, calcolata dall'informazione attesa (ogni bit dimezza le combinazioni).
 - Usare il taccuino per vedere certezza, esclusioni, gruppi e probabilità.
+- Se un evento contraddice i precedenti, l'avviso in alto permette di correggerlo o eliminarlo: eliminarlo equivale a un turno saltato, quindi le deduzioni restano corrette. "Elimina" c'è anche quando si modifica un evento.
 - Modificare o eliminare indizi dallo storico; esportare/importare JSON.
 - Partita demo: carica i 28 turni precedenti alla soluzione della seconda partita della chat. Le carte mostrate da noi non esplicitamente confermate sono inserite come suggerito durante la conversazione; questo non modifica i vincoli logici. La demo riproduce 136 distribuzioni e 12 soluzioni; la domanda Scarlett/Pugnale/Sala da biliardo senza risposta produce 40 distribuzioni con una sola soluzione.
 
