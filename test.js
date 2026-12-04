@@ -131,6 +131,7 @@ console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia 
   // Accusing the only remaining solution is a contradiction pointing at that event.
   const demoGame = {...demo, turns: [...demo.turns, {type: 'accuse', ask: 1, cards: [0, 6, 15]}]};
   assert.throws(() => S(demoGame), e => e.turn === demo.turns.length + 1 && e.fixable === true);
+  assert.throws(() => S(demoGame), e => /unica soluzione/.test(e.reasons.join()));
   assert.throws(() => S({...demo, turns: [{type: 'seen', reply: 1, card: 13}]}), /tua carta/);
   console.log('OK: accuse sbagliate e carte viste confrontate con enumerazione completa.');
 }
@@ -153,4 +154,20 @@ console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia 
   assert.ok(Math.abs(r.bestGain - Math.max(...r.moves.map(m => m.gain))) < 1e-9);
   for (const m of r.moves) assert.ok(m.gain <= r.bestGain + 1e-9 && m.cards[1] >= D.offsets[1] && m.cards[1] < D.offsets[2]);
   console.log('OK: mosse per personaggio e stanza.');
+}
+// Explanations: a player who passes while certainly holding a card, a card seen in the wrong hand.
+{
+  const {solve: S} = require('./engine');
+  const r = S({...demo, rivals: false});
+  let p = -1, c = -1;
+  for (let x = 0; x < r.envCount.length && p < 0; x++) for (let q = 0; q < demo.players.length; q++) if (q !== demo.me && r.ownCounts[q][x] === r.total) { p = q; c = x; break; }
+  assert.ok(p >= 0, 'serve una carta certa');
+  const other = [1, 2, 3, 4, 5].find(q => q !== p && q !== demo.me);
+  assert.throws(() => S({...demo, turns: [...demo.turns, {type: 'seen', reply: other, card: c}]}),
+    e => e.reasons.some(x => x.includes('non può avere') && x.includes(demo.players[p])));
+  const cards = [0, 6, 12].map((x, j) => (Math.floor(c / 6) === j || (j === 2 && c >= 12) ? c : x));
+  const ask = (p - 1 + demo.players.length) % demo.players.length;
+  assert.throws(() => S({...demo, turns: [...demo.turns, {ask, reply: -1, cards, card: null}]}),
+    e => e.reasons.some(x => x.includes(demo.players[p] + ' non ha risposto')));
+  console.log('OK: spiegazione delle contraddizioni.');
 }

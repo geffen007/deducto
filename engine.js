@@ -262,6 +262,7 @@ function solve(game) {
     if (m > 0) E.push({cards: [Math.floor(j / SW), D.offsets[1] + (j % SW), D.offsets[2] + r], count: m, weight: m});
   }
   if (game.envOnly) return {total, solutions: E.length};
+  if (game.explainOnly) return {total, envCount, ownCounts, solutions: E};
 
   // ---- Posterior samples (all distributions when few) ----
   let seed = game.seed ?? 123456789;
@@ -437,7 +438,51 @@ function conflictError(game) {
   const e = Error('Contraddizione al turno #' + hi + ': non è compatibile con i turni precedenti. ' +
     (without ? 'Senza il turno #' + hi + ' la partita torna coerente.' : "L'errore può essere in questo turno o in uno precedente."));
   e.turn = hi; e.fixable = without;
+  try { e.reasons = explainConflict(game, hi - 1); } catch (x) { e.reasons = []; }
   return e;
+}
+
+// Why event idx cannot follow the previous ones: what the earlier events make certain that this one denies.
+// Each certainty is exact (a marginal over all compatible deals); joint conflicts get a general explanation.
+function explainConflict(game, idx) {
+  const t = game.turns[idx], D = deckInfo(game), N = game.players.length, me = game.me;
+  const r = solve({...game, turns: game.turns.slice(0, idx), explainOnly: true, rivals: false});
+  const name = c => D.names[c], who = p => (p === me ? 'tu' : game.players[p]);
+  const has = (p, c) => r.ownCounts[p][c] === r.total, never = (p, c) => r.ownCounts[p][c] === 0;
+  // Where a card certainly is, if known.
+  const where = c => {
+    if (r.envCount[c] === r.total) return 'è nella busta';
+    for (let p = 0; p < N; p++) if (has(p, c)) return p === me ? 'ce l’hai tu' : 'ce l’ha ' + who(p);
+    return null;
+  };
+  const cannot = (p, c) => { const w = where(c); return `${who(p)} non può avere ${name(c)}: ${w || 'i turni precedenti lo escludono'}.`; };
+  const reasons = [], type = t.type || 'suggest';
+  if (type === 'accuse') {
+    const left = r.solutions.filter(s => s.cards.join() !== t.cards.join());
+    if (!left.length) reasons.push(r.solutions.length === 1
+      ? `${name(t.cards[0])} · ${name(t.cards[1])} · ${name(t.cards[2])} era l'unica soluzione rimasta: un'accusa sbagliata con questa combinazione è impossibile.`
+      : 'Dopo questa accusa non resta nessuna soluzione possibile.');
+  } else if (type === 'seen') {
+    if (never(t.reply, t.card)) reasons.push(cannot(t.reply, t.card));
+  } else {
+    for (let k = 1; k < N; k++) {
+      const p = (t.ask + k) % N;
+      if (p === t.reply) break;
+      for (const c of t.cards) if (has(p, c)) reasons.push(`${who(p)} non ha risposto, ma ha sicuramente ${name(c)}.`);
+    }
+    if (t.reply >= 0 && t.reply !== me) {
+      const card = t.card ?? -1;
+      if (card >= 0) { if (never(t.reply, card)) reasons.push(cannot(t.reply, card)); }
+      else {
+        const options = t.cards.filter(c => !game.own.includes(c));
+        if (options.every(c => never(t.reply, c)))
+          reasons.push(`${who(t.reply)} ha risposto, ma non può avere nessuna delle carte chieste: ` +
+            options.map(c => `${name(c)} (${where(c) || 'esclusa dai turni precedenti'})`).join(', ') + '.');
+      }
+    }
+  }
+  if (!reasons.length) reasons.push('Ogni carta presa da sola è possibile, ma non tutte insieme: per esempio a un giocatore risulterebbero più carte di quante ne ha in mano.');
+  return reasons;
 }
 
 if (typeof module !== 'undefined') module.exports = {solve, deckInfo, CARDS, CATEGORIES, CLASSIC_DECK, MAX_PLAYERS};

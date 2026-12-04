@@ -121,11 +121,11 @@ function calculate(keep = false) {
   if (keep) $('dashboard').classList.add('updating'); else { renderDashboard(); renderNotebook(); }
   const fallback = () => setTimeout(() => {
     if (id !== revision) return;
-    try { applyResult({ok: true, result: solve(game)}); } catch (e) { applyResult({ok: false, error: e.message, turn: e.turn, fixable: e.fixable}); }
+    try { applyResult({ok: true, result: solve(game)}); } catch (e) { applyResult({ok: false, error: e.message, turn: e.turn, fixable: e.fixable, reasons: e.reasons}); }
   }, 20);
   try {
     const code = $('engine-code').textContent;
-    worker = new Worker(URL.createObjectURL(new Blob([code + '\nonmessage=e=>{try{postMessage({ok:true,result:solve(e.data)})}catch(e){postMessage({ok:false,error:e.message,turn:e.turn,fixable:e.fixable})}}'], {type: 'text/javascript'})));
+    worker = new Worker(URL.createObjectURL(new Blob([code + '\nonmessage=e=>{try{postMessage({ok:true,result:solve(e.data)})}catch(e){postMessage({ok:false,error:e.message,turn:e.turn,fixable:e.fixable,reasons:e.reasons})}}'], {type: 'text/javascript'})));
     worker.onmessage = e => { if (id !== revision) return; applyResult(e.data); worker.terminate(); worker = null; };
     worker.onerror = () => { if (id !== revision) return; worker.terminate(); worker = null; fallback(); };
     worker.postMessage(game);
@@ -135,6 +135,13 @@ function applyResult(r) {
   $('status').className = 'panel ' + (r.ok ? 'muted' : 'error');
   if (!r.ok) {
     $('status').textContent = r.error;
+    if (r.reasons?.length) {
+      const why = document.createElement('div');
+      why.className = 'why';
+      why.innerHTML = `<b>Perché:</b><ul>${r.reasons.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` +
+        (r.turn > 0 && game.turns[r.turn - 1] ? `<p class="tiny">Evento #${r.turn}: ${((t, {title, body, note}) => typeOf(t) === 'suggest' ? `${pl(t.ask)} chiede ${body} · ${note}` : `${title}: ${body}`)(game.turns[r.turn - 1], describe(game.turns[r.turn - 1]))}</p>` : '');
+      $('status').append(why);
+    }
     if (r.turn > 0 && game.turns[r.turn - 1]) {
       // If the turn cannot be remembered, deleting it is the same as a skipped turn: the deductions stay correct.
       const i = r.turn - 1, row = document.createElement('div');
