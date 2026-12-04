@@ -101,6 +101,8 @@ function show(t) {
   tab = t;
   document.querySelectorAll('main>section').forEach(e => e.classList.toggle('hidden', e.id !== t));
   document.querySelectorAll('[data-tab]').forEach(e => e.classList.toggle('active', e.dataset.tab === t));
+  $('mainFoot').classList.toggle('hidden', t === 'record'); $('recordFoot').classList.toggle('hidden', t !== 'record');
+  document.body.classList.toggle('recording', t === 'record');
   ({record: renderRecord, setup: renderSetup, history: renderHistory, notebook: renderNotebook, dashboard: renderDashboard})[t]();
 }
 
@@ -332,16 +334,16 @@ function renderRecord() {
     const tip = t.reply === game.me ? showAdvice(t.ask, choices, edit) : null;
     if (t.reply >= 0) shownHtml = `<label>Carta mostrata${mustKnow ? '' : ' (se conosciuta)'}</label>${tip ? `<p class="notice tiny">Consiglio: mostra <b>${label(tip.card)}</b>. ${tip.why}</p>` : ''}<div class="chips">${mustKnow ? '' : chip('card', -1, 'Sconosciuta', t.card == null)}${choices.map(c => chip('card', c, (tip?.card === c ? '★ ' : '') + cardName(c), t.card === c, deck.catOf(c) === 0)).join('')}</div><p class="muted tiny">${!choices.length ? 'Nessuna carta compatibile: controlla chi ha risposto.' : mustKnow ? (t.reply === game.me ? 'Indica la carta che hai mostrato.' : 'Hai visto la carta: selezionala.') : 'Se non hai visto la carta, lascia “Sconosciuta”.'}</p>`;
     ready = !(mustKnow && t.card == null);
-    body = `<label>Chi formula l'ipotesi?</label><div class="chips">${playerChips('ask', game.players.map((_, i) => i), t.ask)}</div>
+    body = `<label>Chi formula l'ipotesi?</label><div class="chips grid3">${playerChips('ask', game.players.map((_, i) => i), t.ask)}</div>
       ${recentHtml}
-      ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips">${cardChips(j, 'c' + j, t.cards[j])}</div>`).join('')}
-      <label id="replyLabel">Primo giocatore che risponde</label><div class="chips">${playerChips('reply', order, t.reply)}${chip('reply', -1, 'Nessuno', t.reply === -1)}</div>
+      ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips grid3">${cardChips(j, 'c' + j, t.cards[j])}</div>`).join('')}
+      <label id="replyLabel">Primo giocatore che risponde</label><div class="chips grid3">${playerChips('reply', order, t.reply)}${chip('reply', -1, 'Nessuno', t.reply === -1)}</div>
       <p class="muted tiny">Non rispondono: ${skips.join(', ') || 'nessuno'}</p>${shownHtml}`;
   } else if (t.type === 'accuse') {
     body = `<p class="notice tiny">Un giocatore ha accusato e ha sbagliato: quella combinazione non è nella busta.</p>
-      <label>Chi ha accusato?</label><div class="chips">${playerChips('ask', game.players.map((_, i) => i), t.ask)}</div>
+      <label>Chi ha accusato?</label><div class="chips grid3">${playerChips('ask', game.players.map((_, i) => i), t.ask)}</div>
       ${recentHtml}
-      ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips">${cardChips(j, 'c' + j, t.cards[j])}</div>`).join('')}`;
+      ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips grid3">${cardChips(j, 'c' + j, t.cards[j])}</div>`).join('')}`;
   } else {
     const opponents = game.players.map((_, i) => i).filter(i => i !== game.me);
     if (!opponents.includes(t.reply)) t.reply = opponents[0];
@@ -350,16 +352,23 @@ function renderRecord() {
     ready = t.seen.length > 0;
     const seenChips = j => deck.cats[j].map((_, i) => { const c = deck.offsets[j] + i; return game.own.includes(c) ? '' : chip('seen', c, cardName(c), t.seen.includes(c), j === 0); }).join('');
     body = `<p class="notice tiny">Hai visto per caso carte di un avversario (mano scoperta, carta caduta…): da ora sono certe. Puoi selezionarne più di una.</p>
-      <label>Di chi sono le carte?</label><div class="chips">${playerChips('reply', opponents, t.reply)}</div>
-      ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips">${seenChips(j)}</div>`).join('')}
+      <label>Di chi sono le carte?</label><div class="chips grid3">${playerChips('reply', opponents, t.reply)}</div>
+      ${deck.cats.map((_, j) => `<label>${CATEGORY_SINGULAR[j]}</label><div class="chips grid3">${seenChips(j)}</div>`).join('')}
       <p class="muted tiny">${t.seen.length ? 'Selezionate: ' + t.seen.length + (t.seen.length > 1 ? ' carte, registrate come eventi separati.' : ' carta.') : 'Tocca le carte che hai visto.'}</p>`;
   }
   const y = window.scrollY;
   d.innerHTML = `<div class="panel"><h2>${edit >= 0 ? 'Modifica evento #' + (edit + 1) : 'Registra'}</h2>
     <div class="seg" role="tablist">${kinds.map(([v, s]) => `<button type="button" role="tab" data-type="${v}" class="${t.type === v ? 'active' : ''}" aria-selected="${t.type === v}">${s}</button>`).join('')}</div>
     ${body}
- <div class="row submitbar"><button class="primary" id="submitTurn" ${ready ? '' : 'disabled'}>${edit >= 0 ? 'Salva modifica' : 'Registra'}</button><button onclick="cancelRecord()">Annulla</button></div></div>`;
+</div>`;
   window.scrollTo(0, y);
+  // The bottom bar replaces the global one on this tab: what will be recorded, and a single button to record it.
+  const who = p => (p >= 0 ? pl(p) : 'nessuno');
+  const summary = t.type === 'accuse' ? `${pl(t.ask)} accusa ${cardList(t.cards)}`
+    : t.type === 'seen' ? `${pl(t.reply)} ha ${t.seen.length ? cardList([...t.seen].sort((a, b) => a - b)) : 'tocca le carte viste'}`
+    : `${pl(t.ask)} chiede ${cardList(t.cards)} → ${t.reply < 0 ? 'nessuno risponde' : 'risponde ' + who(t.reply) + (t.card != null ? ' (' + label(t.card) + ')' : '')}`;
+  $('recordFoot').innerHTML = `<div class="sum tiny">${summary}</div><div class="row nowrap"><button class="primary" id="submitTurn" ${ready ? '' : 'disabled'}>${edit >= 0 ? 'Salva modifica' : 'Registra'}</button><button id="cancelTurn">Annulla</button></div>`;
+  $('cancelTurn').onclick = cancelRecord;
   if (focusReply) { focusReply = false; $('replyLabel')?.scrollIntoView({block: 'start'}); window.scrollBy(0, -70); }
   d.querySelectorAll('[data-combo]').forEach(b => b.onclick = () => { t.cards = b.dataset.combo.split(',').map(Number); t.card = null; renderRecord(); });
   d.querySelectorAll('[data-type]').forEach(b => b.onclick = () => { t.type = b.dataset.type; t.card = null; t.seen = null; renderRecord(); });
