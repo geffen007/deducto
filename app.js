@@ -44,7 +44,7 @@ const dealCounts = (n, cards) => Array.from({length: n}, (_, i) => Math.floor(ca
 const DEFAULT_SUSPECTS = ['Scarlett', 'Plum', 'Peacock', 'Mustard', 'Green', 'Orchid'];
 const defaults = () => ({
   players: DEFAULT_SUSPECTS.slice(), pieces: [0, 1, 2, 3, 4, 5], me: 0,
-  counts: dealCounts(6, 18), own: [], turns: [], rooms: [], behavior: false, weights: [1, .9, .8, .02], deck: {...clone(CLASSIC_DECK), suspects: DEFAULT_SUSPECTS.slice()},
+  counts: dealCounts(6, 18), own: [], turns: [], rooms: [], focus: 2, behavior: false, weights: [1, .9, .8, .02], deck: {...clone(CLASSIC_DECK), suspects: DEFAULT_SUSPECTS.slice()},
 });
 // Older saves have `labels` (21 fixed cards) and no pieces.
 function migrate(g) {
@@ -194,10 +194,10 @@ function renderDashboard() {
   const rooms = deck.cats[2].map((_, i) => deck.offsets[2] + i);
   html += '<div class="panel"><h2>' + (r.solutions.length === 1 ? 'Se devi aspettare prima di accusare' : 'Prossima mossa') + '</h2><p class="muted tiny">Seleziona le stanze raggiungibili. Nessuna selezione = tutte le stanze.</p><div class="checkgrid">' +
     rooms.map(c => `<label><input type="checkbox" onchange="roomChange(${c},this.checked)" ${game.rooms.includes(c) ? 'checked' : ''}>${label(c)}</label>`).join('') +
-    '</div>' + (r.solutions.length === 1 ? decoyAdvice(r) : blockAdvice(r, den) + '<p class="muted tiny">' + (r.exactStrategy ? 'Strategia calcolata esattamente' : 'Strategia stimata su ' + num(r.sampleCount) + ' distribuzioni campionate') + '; ipotesi di scelta casuale tra carte mostrabili.</p>');
+    '</div>' + (r.solutions.length === 1 ? decoyAdvice(r) : focusPicker(r) + blockAdvice(r, den) + '<p class="muted tiny">' + (r.exactStrategy ? 'Strategia calcolata esattamente' : 'Strategia stimata su ' + num(r.sampleCount) + ' distribuzioni campionate') + '; ipotesi di scelta casuale tra carte mostrabili.</p>');
   if (r.solutions.length > 1 && r.tieCount > 1) html += `<p class="notice tiny">${r.tieCount} ipotesi equivalenti${r.exactStrategy ? '' : ' (le differenze sono sotto il margine di stima)'}: tra queste è consigliata quella con più probabilità di vittoria diretta.</p>`;
   if (r.solutions.length > 1) for (const [i, s] of r.strategy.entries())
-    html += `<div class="strategy"><small>${i === 0 ? 'MOSSA CONSIGLIATA' : s.tie ? 'Equivalente' : 'Alternativa'}</small><h3>${cardList(s.cards)}</h3><div class="row spread tiny"><span>${s.gain < 0.005 ? 'Non riduce le combinazioni' : `Da ${r.solutions.length} a circa ${fmtCombos(after(r, s.gain))} combinazioni`}</span><span>Vittoria diretta: ${pct(s.win)}</span></div><button style="margin-top:7px" onclick="useMove(${s.cards.join(',')})">Usa ipotesi</button></div>`;
+    html += `<div class="strategy"><small>${i === 0 ? 'MOSSA CONSIGLIATA' : s.tie ? 'Equivalente' : 'Alternativa'}</small><h3>${cardList(s.cards)}</h3><div class="row spread tiny"><span>${focusLine(r, s)}${leakLine(s)}${s.gain < 0.005 ? 'Non riduce le combinazioni' : `Da ${r.solutions.length} a circa ${fmtCombos(after(r, s.gain))} combinazioni`}</span><span>Vittoria diretta: ${pct(s.win)}</span></div><button style="margin-top:7px" onclick="useMove(${s.cards.join(',')})">Usa ipotesi</button></div>`;
   html += '</div><div class="panel"><h2>Soluzioni più probabili</h2>' + r.solutions.slice(0, 10).map(s => `<div class="row spread turn"><span>${cardList(s.cards)}</span><b>${pct(s.weight / den)}</b></div>`).join('') + '</div>';
   const y = window.scrollY;
   d.innerHTML = html; d.classList.remove('updating');
@@ -396,6 +396,42 @@ function decoyAdvice(r) {
   }
   return html;
 }
+// What to find first: the whole solution (default) or one category. The room often matters most on a board:
+// suggestions can only name the room you are in, so knowing it early saves walking.
+const FOCUS = [[null, 'Tutto'], [2, 'Stanza'], [1, 'Arma'], [0, 'Colpevole']];
+const FOCUS_HINT = {
+  null: 'Massimizza l’informazione su tutta la soluzione.',
+  2: 'Scopri prima la stanza: le ipotesi si fanno solo dalla stanza in cui sei, quindi saperla presto ti fa smettere di girare per la plancia.',
+  1: 'Scopri prima l’arma: puoi nominarla da qualunque stanza.',
+  0: 'Scopri prima il colpevole: puoi nominarlo da qualunque stanza, e nominare un personaggio sposta anche la sua pedina.',
+};
+// How many candidates are left in a category, and how many after a move on average.
+const candidates = (r, k) => { const d = D(); return d.cats[k].filter((_, i) => r.envCount[d.offsets[k] + i] > 0).length; };
+function focusPicker(r) {
+  const f = [0, 1, 2].includes(game.focus) ? game.focus : null;
+  const settled = f != null && candidates(r, f) === 1;
+  return `<label>Cosa scoprire prima</label><div class="seg seg4">${FOCUS.map(([v, t]) => `<button type="button" class="${f === v ? 'active' : ''}" onclick="setFocus(${v})">${t}</button>`).join('')}</div>
+    ${settled && f === 2 ? roomFoundTip(r) : ''}
+    <p class="muted tiny">${settled ? `${['Il colpevole', 'L’arma', 'La stanza'][f]} è già ${f === 1 || f === 2 ? 'certa' : 'certo'}: le mosse puntano a tutta la soluzione.` : FOCUS_HINT[f]}${f != null && !settled ? ' Per non aiutare gli altri, tra le mosse entro il 10% dalla migliore l’app sceglie quella che al tavolo rivela meno (chi risponde lo vedono tutti), poi quella con più carte tue.' : ''}</p>`;
+}
+// Room known: ask from a room that is one of my cards, so nobody can show it and every answer is about the rest.
+function roomFoundTip(r) {
+  const d = D(), rooms = d.cats[2].map((_, i) => d.offsets[2] + i), crime = rooms.find(c => r.envCount[c] === r.total);
+  const mine = rooms.filter(c => game.own.includes(c));
+  return `<p class="notice tiny"><b>Stanza trovata: ${label(crime)}.</b> ${mine.length
+    ? `Ora fai le ipotesi da ${mine.map(label).join(' o ')}: ${mine.length > 1 ? 'sono carte tue' : 'è una tua carta'}, nessuno può mostrarla, quindi ogni risposta riguarda arma o colpevole e gli altri non capiscono che la stanza ti è già nota.`
+    : 'Non hai carte stanza: fai le ipotesi da una stanza qualunque tranne quella del delitto, così chi ascolta non la scopre.'}</p>`;
+}
+function focusLine(r, s) {
+  const f = r.focus;
+  if (f == null || candidates(r, f) === 1) return '';
+  const n = candidates(r, f), left = n / Math.pow(2, s.gains[f]);
+  const disc = s.mine ? ` · discreta: ${s.mine === 1 ? '1 carta tua' : s.mine + ' carte tue'}` : '';
+  return `${['Colpevoli', 'Armi', 'Stanze'][f]}: ${s.gains[f] < 0.005 ? 'nessun aiuto' : `da ${n} a circa ${fmtCombos(left)}`}${disc} · `;
+}
+// What the table learns from who answers: everyone sees it, so it helps the others too.
+const leakLine = s => s.leak == null ? '' : `al tavolo rivela ${s.leak < 0.5 ? 'poco' : s.leak < 1 ? 'abbastanza' : 'molto'} · `;
+function setFocus(v) { game.focus = v; calculate(true); }
 function roomChange(c, v) { game.rooms = v ? [...new Set([...game.rooms, c])] : game.rooms.filter(x => x !== c); calculate(true); }
 
 // ---------- Events: suggestions, wrong accusations, cards seen ----------

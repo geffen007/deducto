@@ -391,8 +391,16 @@ function solve(game) {
   const prior = new Float64Array(ENVS);
   for (let i = 0; i < NS; i++) prior[envOf[i]] += wOf[i];
   let H = 0; for (const z of prior) H -= xlogx(z);
+  // Per-category entropy, for players who want to find the room (or weapon, or culprit) first.
+  const catSizes = [SS, SW, SR], catOfEnv = [new Uint8Array(ENVS), new Uint8Array(ENVS), new Uint8Array(ENVS)];
+  for (let e = 0; e < ENVS; e++) { catOfEnv[0][e] = Math.floor(e / (SW * SR)); catOfEnv[1][e] = Math.floor(e / SR) % SW; catOfEnv[2][e] = e % SR; }
+  const proj = catSizes.map(n => new Float64Array(n));
+  const Hcat = [0, 1, 2].map(k => { proj[k].fill(0); for (let e = 0; e < ENVS; e++) proj[k][catOfEnv[k][e]] += prior[e]; let h = 0; for (const z of proj[k]) h -= xlogx(z); proj[k].fill(0); return h; });
   // Observation key: 0 = nobody responds, otherwise 1 + seat*T + shown card.
   const KEYS = 1 + N * T, obsTotal = new Float64Array(KEYS), obsEnv = new Float64Array(KEYS * ENVS), touched = [];
+  // Public part of the answer: everybody sees who answers (or that nobody does), not the card. Its information about
+  // the envelope, measured on my own posterior, estimates how much the table learns from my suggestion.
+  const pubTotal = new Float64Array(N + 1), pubEnv = new Float64Array((N + 1) * ENVS);
   const strategy = [];
   for (let a = 0; a < SS; a++) for (let b = D.offsets[1]; b < D.offsets[2]; b++) for (const c of candidateRooms) {
     const q = [a, b, c];
@@ -405,34 +413,76 @@ function solve(game) {
         if (!obsTotal[key]) touched.push(key);
         obsTotal[key] += share; obsEnv[key * ENVS + e] += share;
       };
+      const pk = best === 99 ? 0 : 1 + (me + best) % N;
+      pubTotal[pk] += w; pubEnv[pk * ENVS + e] += w;
       if (best === 99) { if (inEnv[o + a] && inEnv[o + b] && inEnv[o + c]) win += w; add(0, w); continue; }
       const seat = (me + best) % N, n = 1 + (m1 >= 0) + (m2 >= 0), share = w / n;
       for (const x of [m0, m1, m2]) if (x >= 0) add(1 + seat * T + x, share);
     }
     let conditional = 0;
+    const condCat = [0, 0, 0];
     for (const key of touched) {
       const t = obsTotal[key];
       const base = key * ENVS;
-      let h = 0; for (let e = 0; e < ENVS; e++) { const v = obsEnv[base + e]; if (v) { h -= xlogx(v / t); obsEnv[base + e] = 0; } }
+      let h = 0;
+      for (let e = 0; e < ENVS; e++) {
+        const v = obsEnv[base + e];
+        if (v) { h -= xlogx(v / t); obsEnv[base + e] = 0; proj[0][catOfEnv[0][e]] += v; proj[1][catOfEnv[1][e]] += v; proj[2][catOfEnv[2][e]] += v; }
+      }
+      for (let k = 0; k < 3; k++) { let hk = 0; const a = proj[k]; for (let x = 0; x < a.length; x++) if (a[x]) { hk -= xlogx(a[x] / t); a[x] = 0; } condCat[k] += t * hk; }
       conditional += t * h; obsTotal[key] = 0;
     }
     touched.length = 0;
-    strategy.push({cards: q, gain: Math.max(0, H - conditional), win});
+    const gains = [0, 1, 2].map(k => Math.max(0, Hcat[k] - condCat[k]));
+    let pubCond = 0;
+    for (let k = 0; k <= N; k++) {
+      const t = pubTotal[k]; if (!t) continue;
+      let h = 0; for (let e = 0; e < ENVS; e++) { const v = pubEnv[k * ENVS + e]; if (v) { h -= xlogx(v / t); pubEnv[k * ENVS + e] = 0; } }
+      pubCond += t * h; pubTotal[k] = 0;
+    }
+    strategy.push({cards: q, gain: Math.max(0, H - conditional), gains, leak: Math.max(0, H - pubCond), win});
   }
   strategy.sort((a, b) => b.gain - a.gain || b.win - a.win);
   // Best weapon for every suspect and room: lets the interface weigh other goals (e.g. moving an opponent's pawn).
   const bySuspectRoom = new Map();
   for (const s of strategy) { const k = s.cards[0] + ',' + s.cards[2]; if (!bySuspectRoom.has(k)) bySuspectRoom.set(k, s); }
-  // Among moves that are equivalent within the estimation error, prefer the one most likely to win outright.
+  // Objective: the whole solution, or one category first (game.focus = 0 culprit, 1 weapon, 2 room). Once that
+  // category is settled every move scores 0 on it, and the total information decides.
+  const focus = [0, 1, 2].includes(game.focus) ? game.focus : null;
   const bestGain = strategy[0]?.gain ?? 0, margin = exact ? 1e-9 : TIE_MARGIN;
-  for (const s of strategy) s.tie = bestGain - s.gain <= margin;
+  // Rounded so that floating-point noise does not decide the order of equal moves.
+  for (const s of strategy) s.score = Math.round((focus == null ? s.gain : s.gains[focus]) * 1e9) / 1e9;
+  strategy.sort((a, b) => b.score - a.score || b.gain - a.gain || b.win - a.win);
+  const bestScore = strategy[0]?.score ?? 0;
+  if (focus == null) {
+    // Among moves that are equivalent within the estimation error, prefer the one most likely to win outright.
+    for (const s of strategy) s.tie = bestScore - s.score <= margin;
+  } else {
+    // Discretion: within 10% of the best information on the target, fill the other two places with my own cards
+    // (nobody can show them, and listeners cannot tell what I am looking for) and avoid naming cards certainly in
+    // the envelope (an unanswered suggestion would point at them).
+    const tol = Math.max(margin, 0.1 * bestScore);
+    for (const s of strategy) {
+      const others = s.cards.filter(c => D.catOf(c) !== focus);
+      s.mine = others.filter(c => ownSet.has(c)).length;
+      s.revealing = others.filter(c => envCount[c] === total).length;
+      s.disc = s.mine - 2 * s.revealing;
+      s.ok = bestScore - s.score <= tol;
+    }
+    // First what the table learns (in steps of 0.05 bit, below the estimation noise), then my own cards.
+    const leakStep = s => Math.round(s.leak * 20);
+    strategy.sort((a, b) => (b.ok - a.ok) || (a.ok ? leakStep(a) - leakStep(b) || b.disc - a.disc : 0) || b.score - a.score || b.gain - a.gain || b.win - a.win);
+    const top = strategy[0];
+    for (const s of strategy) s.tie = s.ok && leakStep(s) === leakStep(top) && s.disc === top.disc && top.score - s.score <= margin && Math.abs(top.gain - s.gain) <= margin;
+  }
   const tieCount = strategy.filter(s => s.tie).length;
-  strategy.sort((a, b) => (b.tie - a.tie) || (a.tie ? b.win - a.win || b.gain - a.gain : b.gain - a.gain));
+  const order = new Map(strategy.map((s, i) => [s, i]));
+  strategy.sort((a, b) => (b.tie - a.tie) || (a.tie ? b.win - a.win : 0) || order.get(a) - order.get(b));
 
   return {
     total, totalW: total, solutions: E.sort((a, b) => b.weight - a.weight), envCount, envWeight, ownCounts, ownWeights,
     groups: groups.map(g => g.map(x => ({num: x.num, cards: x.cards}))), shown: shown.map(s => [...s]),
-    rivals, strategy: strategy.slice(0, 8), moves: [...bySuspectRoom.values()], bestGain, tieCount, tieMargin: margin, sampleCount: samples.length, exactStrategy: exact, weighted,
+    rivals, strategy: strategy.slice(0, 8), moves: [...bySuspectRoom.values()], bestGain, focus, tieCount, tieMargin: margin, sampleCount: samples.length, exactStrategy: exact, weighted,
   };
 }
 
