@@ -174,3 +174,22 @@ console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia 
     e => e.reasons.some(x => x.includes(demo.players[p] + ' non ha risposto')));
   console.log('OK: spiegazione delle contraddizioni.');
 }
+// Objective: with a category in focus the first move maximises that category's information; per-category gains are
+// never above the total (the category is a function of the solution).
+{
+  const {solve: S} = require('./engine');
+  const base = {...demo, turns: demo.turns.slice(0, 20), rooms: [], rivals: false};
+  for (const focus of [0, 1, 2]) {
+    const r = S({...base, focus});
+    const best = Math.max(...r.moves.map(m => m.gains[focus]));
+    // The first move is within 10% of the best information on the target, and as discreet as possible among those.
+    assert.ok(r.strategy[0].gains[focus] >= 0.9 * best - 1e-9, 'obiettivo ' + focus);
+    // ... and among those, it tells the table the least (public answer pattern), then uses most of my own cards.
+    const step = x => Math.round(x.leak * 20);
+    assert.ok(r.strategy.every(x => !x.ok || step(x) > step(r.strategy[0]) || (step(x) === step(r.strategy[0]) && x.disc <= r.strategy[0].disc)));
+    assert.ok(r.strategy.every(x => x.leak >= 0 && x.leak <= x.gain + 1e-9), 'chi ascolta impara al massimo quanto me');
+    for (const m of r.moves) assert.ok(m.gains.every(g => g <= m.gain + 1e-9));
+    assert.ok(r.strategy.filter(x => x.tie).every(x => Math.abs(x.gain - r.strategy[0].gain) < 1e-9 && x.disc === r.strategy[0].disc), 'equivalenti ' + focus);
+  }
+  console.log('OK: obiettivo della strategia per categoria.');
+}
