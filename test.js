@@ -184,10 +184,19 @@ console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia 
     const best = Math.max(...r.moves.map(m => m.gains[focus]));
     // The first move is within 10% of the best information on the target, and as discreet as possible among those.
     assert.ok(r.strategy[0].gains[focus] >= 0.9 * best - 1e-9, 'obiettivo ' + focus);
-    // ... and among those, it tells the table the least (public answer pattern), then uses most of my own cards.
-    const step = x => Math.round(x.leak * 20);
-    assert.ok(r.strategy.every(x => !x.ok || step(x) > step(r.strategy[0]) || (step(x) === step(r.strategy[0]) && x.disc <= r.strategy[0].disc)));
+    // ... and among those, it tells the table the least about the target, then is least likely to go unanswered,
+    // then uses most of my own cards.
+    const t = r.strategy[0], key = x => [Math.round(x.hide * 20), Math.round(x.noAnswer * 20), -x.disc];
+    const cmp = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+    assert.ok(r.strategy.every(x => !x.ok || cmp(key(x), key(t)) >= 0), 'discrezione ' + focus);
     assert.ok(r.strategy.every(x => x.leak >= 0 && x.leak <= x.gain + 1e-9), 'chi ascolta impara al massimo quanto me');
+    assert.ok(r.strategy.every(x => x.leaks.every((l, k) => l <= x.gains[k] + 1e-9 && l <= x.leak + 1e-9)), 'fuga per categoria');
+    assert.ok(r.strategy.every(x => x.noAnswer >= 0 && x.noAnswer <= 1 + 1e-9));
+    // A plug is a card an opponent certainly holds: with one, somebody always answers.
+    for (const x of r.strategy.filter(x => x.plug)) {
+      assert.equal(r.ownCounts[x.plug.player][x.plug.card], r.total);
+      assert.ok(x.noAnswer < 1e-9, 'col tappo qualcuno risponde sempre');
+    }
     for (const m of r.moves) assert.ok(m.gains.every(g => g <= m.gain + 1e-9));
     assert.ok(r.strategy.filter(x => x.tie).every(x => Math.abs(x.gain - r.strategy[0].gain) < 1e-9 && x.disc === r.strategy[0].disc), 'equivalenti ' + focus);
   }

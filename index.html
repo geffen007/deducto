@@ -438,12 +438,20 @@ function solve(game) {
     touched.length = 0;
     const gains = [0, 1, 2].map(k => Math.max(0, Hcat[k] - condCat[k]));
     let pubCond = 0;
+    const pubCat = [0, 0, 0], noAnswer = pubTotal[0];
     for (let k = 0; k <= N; k++) {
       const t = pubTotal[k]; if (!t) continue;
-      let h = 0; for (let e = 0; e < ENVS; e++) { const v = pubEnv[k * ENVS + e]; if (v) { h -= xlogx(v / t); pubEnv[k * ENVS + e] = 0; } }
+      let h = 0;
+      for (let e = 0; e < ENVS; e++) {
+        const v = pubEnv[k * ENVS + e];
+        if (v) { h -= xlogx(v / t); pubEnv[k * ENVS + e] = 0; proj[0][catOfEnv[0][e]] += v; proj[1][catOfEnv[1][e]] += v; proj[2][catOfEnv[2][e]] += v; }
+      }
+      for (let j = 0; j < 3; j++) { let hk = 0; const a = proj[j]; for (let x = 0; x < a.length; x++) if (a[x]) { hk -= xlogx(a[x] / t); a[x] = 0; } pubCat[j] += t * hk; }
       pubCond += t * h; pubTotal[k] = 0;
     }
-    strategy.push({cards: q, gain: Math.max(0, H - conditional), gains, leak: Math.max(0, H - pubCond), win});
+    // leaks[k]: what the table learns about one category (e.g. the room) from who answers.
+    const leaks = [0, 1, 2].map(j => Math.max(0, Hcat[j] - pubCat[j]));
+    strategy.push({cards: q, gain: Math.max(0, H - conditional), gains, leak: Math.max(0, H - pubCond), leaks, noAnswer, win});
   }
   strategy.sort((a, b) => b.gain - a.gain || b.win - a.win);
   // Best weapon for every suspect and room: lets the interface weigh other goals (e.g. moving an opponent's pawn).
@@ -464,19 +472,26 @@ function solve(game) {
     // Discretion: within 10% of the best information on the target, fill the other two places with my own cards
     // (nobody can show them, and listeners cannot tell what I am looking for) and avoid naming cards certainly in
     // the envelope (an unanswered suggestion would point at them).
+    // A "plug" is a card certainly held by an opponent: somebody always answers, so the table never sees an
+    // unanswered suggestion, the clearest public sign of what is in the envelope.
     const tol = Math.max(margin, 0.1 * bestScore);
+    const holderOf = c => { for (let p = 0; p < N; p++) if (p !== me && ownCounts[p][c] === total) return p; return -1; };
     for (const s of strategy) {
       const others = s.cards.filter(c => D.catOf(c) !== focus);
       s.mine = others.filter(c => ownSet.has(c)).length;
       s.revealing = others.filter(c => envCount[c] === total).length;
       s.disc = s.mine - 2 * s.revealing;
+      const plug = others.find(c => holderOf(c) >= 0);
+      s.plug = plug == null ? null : {card: plug, player: holderOf(plug)};
+      s.hide = s.leaks[focus];
       s.ok = bestScore - s.score <= tol;
     }
-    // First what the table learns (in steps of 0.05 bit, below the estimation noise), then my own cards.
-    const leakStep = s => Math.round(s.leak * 20);
-    strategy.sort((a, b) => (b.ok - a.ok) || (a.ok ? leakStep(a) - leakStep(b) || b.disc - a.disc : 0) || b.score - a.score || b.gain - a.gain || b.win - a.win);
+    // First what the table learns about the target (in steps of 0.05 bit, below the estimation noise), then whether an
+    // unanswered suggestion is possible, then my own cards.
+    const leakStep = s => Math.round(s.hide * 20), silent = s => Math.round(s.noAnswer * 20);
+    strategy.sort((a, b) => (b.ok - a.ok) || (a.ok ? leakStep(a) - leakStep(b) || silent(a) - silent(b) || b.disc - a.disc : 0) || b.score - a.score || b.gain - a.gain || b.win - a.win);
     const top = strategy[0];
-    for (const s of strategy) s.tie = s.ok && leakStep(s) === leakStep(top) && s.disc === top.disc && top.score - s.score <= margin && Math.abs(top.gain - s.gain) <= margin;
+    for (const s of strategy) s.tie = s.ok && leakStep(s) === leakStep(top) && silent(s) === silent(top) && s.disc === top.disc && top.score - s.score <= margin && Math.abs(top.gain - s.gain) <= margin;
   }
   const tieCount = strategy.filter(s => s.tie).length;
   const order = new Map(strategy.map((s, i) => [s, i]));
@@ -966,7 +981,7 @@ function focusPicker(r) {
   const settled = f != null && candidates(r, f) === 1;
   return `<label>Cosa scoprire prima</label><div class="seg seg4">${FOCUS.map(([v, t]) => `<button type="button" class="${f === v ? 'active' : ''}" onclick="setFocus(${v})">${t}</button>`).join('')}</div>
     ${settled && f === 2 ? roomFoundTip(r) : ''}
-    <p class="muted tiny">${settled ? `${['Il colpevole', 'L’arma', 'La stanza'][f]} è già ${f === 1 || f === 2 ? 'certa' : 'certo'}: le mosse puntano a tutta la soluzione.` : FOCUS_HINT[f]}${f != null && !settled ? ' Per non aiutare gli altri, tra le mosse entro il 10% dalla migliore l’app sceglie quella che al tavolo rivela meno (chi risponde lo vedono tutti), poi quella con più carte tue.' : ''}</p>`;
+    <p class="muted tiny">${settled ? `${['Il colpevole', 'L’arma', 'La stanza'][f]} è già ${f === 1 || f === 2 ? 'certa' : 'certo'}: le mosse puntano a tutta la soluzione.` : FOCUS_HINT[f]}${f != null && !settled ? ` Per non aiutare gli altri, tra le mosse entro il 10% dalla migliore l’app sceglie quella che al tavolo rivela meno ${['sul colpevole', 'sull’arma', 'sulla stanza'][f]} (chi risponde lo vedono tutti). Il segnale più forte è un’ipotesi a cui nessuno risponde: per evitarla l’app preferisce un <b>tappo</b>, una carta che sai in mano a un avversario, così qualcuno risponde sempre.` : ''}</p>`;
 }
 // Room known: ask from a room that is one of my cards, so nobody can show it and every answer is about the rest.
 function roomFoundTip(r) {
@@ -980,11 +995,18 @@ function focusLine(r, s) {
   const f = r.focus;
   if (f == null || candidates(r, f) === 1) return '';
   const n = candidates(r, f), left = n / Math.pow(2, s.gains[f]);
-  const disc = s.mine ? ` · discreta: ${s.mine === 1 ? '1 carta tua' : s.mine + ' carte tue'}` : '';
-  return `${['Colpevoli', 'Armi', 'Stanze'][f]}: ${s.gains[f] < 0.005 ? 'nessun aiuto' : `da ${n} a circa ${fmtCombos(left)}`}${disc} · `;
+  const disc = s.plug ? ` · tappo: ${label(s.plug.card)} (ce l’ha ${esc(game.players[s.plug.player])}), qualcuno risponde di sicuro`
+    : s.mine ? ` · ${s.mine === 1 ? '1 carta tua' : s.mine + ' carte tue'}` : '';
+  const silent = !s.plug && s.noAnswer >= 0.005 ? ` · ${pct(s.noAnswer)} che nessuno risponda (lo vedono tutti)` : '';
+  return `${['Colpevoli', 'Armi', 'Stanze'][f]}: ${s.gains[f] < 0.005 ? 'nessun aiuto' : `da ${n} a circa ${fmtCombos(left)}`}${disc}${silent} · `;
 }
 // What the table learns from who answers: everyone sees it, so it helps the others too.
-const leakLine = s => s.leak == null ? '' : `al tavolo rivela ${s.leak < 0.5 ? 'poco' : s.leak < 1 ? 'abbastanza' : 'molto'} · `;
+// With a target, what the table learns about that category (the room, say); otherwise about the whole solution.
+const leakLine = s => {
+  const v = s.hide ?? s.leak, what = s.hide == null ? '' : ` ${['sul colpevole', 'sull’arma', 'sulla stanza'][game.focus]}`;
+  const [lo, hi] = s.hide == null ? [0.5, 1] : [0.25, 0.6];
+  return v == null ? '' : `al tavolo rivela ${v < lo ? 'poco' : v < hi ? 'abbastanza' : 'molto'}${what} · `;
+};
 function setFocus(v) { game.focus = v; calculate(true); }
 function roomChange(c, v) { game.rooms = v ? [...new Set([...game.rooms, c])] : game.rooms.filter(x => x !== c); calculate(true); }
 

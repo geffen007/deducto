@@ -412,7 +412,7 @@ function focusPicker(r) {
   const settled = f != null && candidates(r, f) === 1;
   return `<label>Cosa scoprire prima</label><div class="seg seg4">${FOCUS.map(([v, t]) => `<button type="button" class="${f === v ? 'active' : ''}" onclick="setFocus(${v})">${t}</button>`).join('')}</div>
     ${settled && f === 2 ? roomFoundTip(r) : ''}
-    <p class="muted tiny">${settled ? `${['Il colpevole', 'L’arma', 'La stanza'][f]} è già ${f === 1 || f === 2 ? 'certa' : 'certo'}: le mosse puntano a tutta la soluzione.` : FOCUS_HINT[f]}${f != null && !settled ? ' Per non aiutare gli altri, tra le mosse entro il 10% dalla migliore l’app sceglie quella che al tavolo rivela meno (chi risponde lo vedono tutti), poi quella con più carte tue.' : ''}</p>`;
+    <p class="muted tiny">${settled ? `${['Il colpevole', 'L’arma', 'La stanza'][f]} è già ${f === 1 || f === 2 ? 'certa' : 'certo'}: le mosse puntano a tutta la soluzione.` : FOCUS_HINT[f]}${f != null && !settled ? ` Per non aiutare gli altri, tra le mosse entro il 10% dalla migliore l’app sceglie quella che al tavolo rivela meno ${['sul colpevole', 'sull’arma', 'sulla stanza'][f]} (chi risponde lo vedono tutti). Il segnale più forte è un’ipotesi a cui nessuno risponde: per evitarla l’app preferisce un <b>tappo</b>, una carta che sai in mano a un avversario, così qualcuno risponde sempre.` : ''}</p>`;
 }
 // Room known: ask from a room that is one of my cards, so nobody can show it and every answer is about the rest.
 function roomFoundTip(r) {
@@ -426,11 +426,18 @@ function focusLine(r, s) {
   const f = r.focus;
   if (f == null || candidates(r, f) === 1) return '';
   const n = candidates(r, f), left = n / Math.pow(2, s.gains[f]);
-  const disc = s.mine ? ` · discreta: ${s.mine === 1 ? '1 carta tua' : s.mine + ' carte tue'}` : '';
-  return `${['Colpevoli', 'Armi', 'Stanze'][f]}: ${s.gains[f] < 0.005 ? 'nessun aiuto' : `da ${n} a circa ${fmtCombos(left)}`}${disc} · `;
+  const disc = s.plug ? ` · tappo: ${label(s.plug.card)} (ce l’ha ${esc(game.players[s.plug.player])}), qualcuno risponde di sicuro`
+    : s.mine ? ` · ${s.mine === 1 ? '1 carta tua' : s.mine + ' carte tue'}` : '';
+  const silent = !s.plug && s.noAnswer >= 0.005 ? ` · ${pct(s.noAnswer)} che nessuno risponda (lo vedono tutti)` : '';
+  return `${['Colpevoli', 'Armi', 'Stanze'][f]}: ${s.gains[f] < 0.005 ? 'nessun aiuto' : `da ${n} a circa ${fmtCombos(left)}`}${disc}${silent} · `;
 }
 // What the table learns from who answers: everyone sees it, so it helps the others too.
-const leakLine = s => s.leak == null ? '' : `al tavolo rivela ${s.leak < 0.5 ? 'poco' : s.leak < 1 ? 'abbastanza' : 'molto'} · `;
+// With a target, what the table learns about that category (the room, say); otherwise about the whole solution.
+const leakLine = s => {
+  const v = s.hide ?? s.leak, what = s.hide == null ? '' : ` ${['sul colpevole', 'sull’arma', 'sulla stanza'][game.focus]}`;
+  const [lo, hi] = s.hide == null ? [0.5, 1] : [0.25, 0.6];
+  return v == null ? '' : `al tavolo rivela ${v < lo ? 'poco' : v < hi ? 'abbastanza' : 'molto'}${what} · `;
+};
 function setFocus(v) { game.focus = v; calculate(true); }
 function roomChange(c, v) { game.rooms = v ? [...new Set([...game.rooms, c])] : game.rooms.filter(x => x !== c); calculate(true); }
 
