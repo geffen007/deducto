@@ -103,9 +103,9 @@ function show(t) {
   tab = t;
   document.querySelectorAll('main>section').forEach(e => e.classList.toggle('hidden', e.id !== t));
   document.querySelectorAll('[data-tab]').forEach(e => e.classList.toggle('active', e.dataset.tab === t));
-  // Turno and Partita have their own bottom bar (summary + main action) instead of the global one.
+  // Turno and Partita have their own bar (summary + main action) above the navigation.
   const form = t === 'record' || t === 'setup';
-  $('mainFoot').classList.toggle('hidden', form); $('recordFoot').classList.toggle('hidden', !form);
+  $('recordFoot').classList.toggle('hidden', !form);
   document.body.classList.toggle('recording', form);
   ({record: renderRecord, setup: renderSetup, history: renderHistory, notebook: renderNotebook, dashboard: renderDashboard})[t]();
 }
@@ -617,7 +617,7 @@ function renderNotebook() {
 
 // ---------- History, import, export ----------
 function renderHistory() {
-  let h = '<div class="panel"><div class="row spread"><h2>Storico</h2><button onclick="exportGame()">Esporta JSON</button></div><p class="muted tiny">Ipotesi, accuse sbagliate e carte viste, dalla più recente. Puoi correggerle o eliminarle.</p>';
+  let h = '<div class="panel"><div class="row spread"><h2>Storico</h2><div class="row nowrap"><button onclick="undoLast()"' + (game.turns.length ? '' : ' disabled') + '>↶ Annulla ultimo</button><button onclick="exportGame()">Esporta</button></div></div><p class="muted tiny">Ipotesi, accuse sbagliate e carte viste, dalla più recente. Puoi correggerle o eliminarle.</p>';
   if (!game.turns.length) h += '<p>Nessun evento registrato.</p>';
   for (let i = game.turns.length - 1; i >= 0; i--) {
     const t = game.turns[i];
@@ -861,13 +861,12 @@ $('demoButton').onclick = async () => {
   game = migrate({...clone(DEMO), deck: clone(CLASSIC_DECK), turns: clone(DEMO.turns.slice(0, 28))});
   setupDraft = null; recordDraft = null; calculate(); show('dashboard');
 };
-$('newTurn').onclick = () => { edit = -1; recordDraft = null; show('record'); };
-$('undo').onclick = async () => {
+async function undoLast() {
   const t = game.turns.at(-1); if (!t) return notify('Non ci sono eventi da annullare.');
   const x = describe(t, false);
   if (!await ask(x.title + '\n' + x.body, {title: 'Annullare l’evento #' + game.turns.length + '?', ok: 'Annulla evento', cancel: 'Tieni', danger: true})) return;
   game.turns.pop(); calculate(); show('dashboard');
-};
+}
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
   if (b.dataset.tab === 'setup') setupDraft = null;
   if (b.dataset.tab === 'record') { edit = -1; recordDraft = null; }
