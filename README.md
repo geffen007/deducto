@@ -14,6 +14,7 @@ Aprire http://localhost:8080. Per installazione PWA su telefono, pubblicare la c
 
 ## Uso
 
+- Aspetto: tema scuro bordeaux e oro, titoli con grazie (caratteri di sistema, funziona offline) e barra di navigazione in basso con icone: Indagine, Taccuino, **Turno** (il pulsante centrale per registrare), Storico, Partita. "Annulla ultimo" è in cima allo Storico.
 - Configurazione in tre passi: toccare le pedine dei giocatori nell'ordine di gioco (trascinare ⠿ o usare ↑ ↓ per correggerlo: gli eventi già registrati vengono riassegnati; il minimo di 3 giocatori si controlla al salvataggio) e indicare la propria; scegliere gli altri personaggi fino a 6 (quelli predefiniti sono Scarlett, Plum, Peacock, Mustard, Green e Orchid: "Azzera" li ripristina, e un personaggio tolto dai giocatori lascia il posto a uno classico mancante); selezionare le proprie carte. Le carte per giocatore sono calcolate in automatico. La barra in basso dice cosa manca o riassume la configurazione, con "Salva e inizia". Armi e stanze si modificano in una sezione a parte; quelle classiche hanno un'icona disegnata per l'app.
 - Registrare l'ipotesi, il primo giocatore che risponde e la carta mostrata, solo se nota. L'app deduce chi ha passato. Se un turno è saltato, non inventarlo.
 - Registrare anche le **accuse sbagliate** (la combinazione esce dalla busta) e le **carte viste per caso** (diventano certe nella mano di quel giocatore; se ne possono selezionare più insieme, registrate come eventi separati).
