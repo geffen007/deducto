@@ -44,7 +44,7 @@ const dealCounts = (n, cards) => Array.from({length: n}, (_, i) => Math.floor(ca
 const DEFAULT_SUSPECTS = ['Scarlett', 'Plum', 'Peacock', 'Mustard', 'Green', 'Orchid'];
 const defaults = () => ({
   players: DEFAULT_SUSPECTS.slice(), pieces: [0, 1, 2, 3, 4, 5], me: 0,
-  counts: dealCounts(6, 18), own: [], turns: [], rooms: [], focus: 2, behavior: false, weights: [1, .9, .8, .02], deck: {...clone(CLASSIC_DECK), suspects: DEFAULT_SUSPECTS.slice()},
+  counts: dealCounts(6, 18), own: [], turns: [], rooms: [], focus: 2, discreet: true, preferRepeats: true, behavior: false, weights: [1, .9, .8, .02], deck: {...clone(CLASSIC_DECK), suspects: DEFAULT_SUSPECTS.slice()},
 });
 // Older saves have `labels` (21 fixed cards) and no pieces.
 function migrate(g) {
@@ -203,13 +203,16 @@ function renderDashboard() {
     }
   }
   html += '</div>';
+  const replyModel = game.preferRepeats === false
+    ? 'Chi risponde sceglie a caso tra le carte disponibili.'
+    : 'Chi risponde tende a mostrarti di nuovo le stesse carte.';
   const rooms = deck.cats[2].map((_, i) => deck.offsets[2] + i);
   html += '<div class="panel"><h2>' + (r.solutions.length === 1 ? 'Se devi aspettare prima di accusare' : 'Prossima mossa') + '</h2><p class="muted tiny">Seleziona le stanze raggiungibili. Nessuna selezione = tutte le stanze.</p><div class="checkgrid">' +
     rooms.map(c => `<label><input type="checkbox" onchange="roomChange(${c},this.checked)" ${game.rooms.includes(c) ? 'checked' : ''}>${label(c)}</label>`).join('') +
-    '</div>' + (r.solutions.length === 1 ? decoyAdvice(r) : focusPicker(r) + blockAdvice(r, den) + '<p class="muted tiny">' + (r.exactStrategy ? 'Strategia calcolata esattamente' : 'Strategia stimata su ' + num(r.sampleCount) + ' distribuzioni campionate') + '; ipotesi di scelta casuale tra carte mostrabili.</p>');
-  if (r.solutions.length > 1 && r.tieCount > 1) html += `<p class="notice tiny">${r.tieCount} ipotesi equivalenti${r.exactStrategy ? '' : ' (le differenze sono sotto il margine di stima)'}: tra queste è consigliata quella con più probabilità di vittoria diretta.</p>`;
+    '</div>' + (r.solutions.length === 1 ? decoyAdvice(r) : focusPicker(r) + blockAdvice(r, den) + '<p class="muted tiny">' + (r.exactStrategy ? 'Tutte le distribuzioni considerate per le tue risposte' : 'Le tue risposte sono stimate su ' + num(r.sampleCount) + ' distribuzioni campionate') + '. Ipotesi sulle risposte · ' + replyModel + ' La probabilità di risolvere include tutti gli esiti che lasciano una sola soluzione, anche quando nessuno risponde.</p>');
+  if (r.solutions.length > 1 && r.tieCount > 1 && !game.discreet) html += `<p class="notice tiny">${r.tieCount} ipotesi con guadagno informativo simile${r.exactStrategy ? '' : ' (le differenze sono sotto il margine di stima)'}. A parità di informazione si preferisce la domanda che ha più probabilità di risolvere il caso subito.</p>`;
   if (r.solutions.length > 1) for (const [i, s] of r.strategy.entries())
-    html += `<div class="strategy"><small>${i === 0 ? 'MOSSA CONSIGLIATA' : s.tie ? 'Equivalente' : 'Alternativa'}</small>${i === 0 ? cardRow(s.cards) : `<h3>${cardList(s.cards)}</h3>`}<div class="row spread tiny"><span>${focusLine(r, s)}${leakLine(s)}${s.gain < 0.005 ? 'Non riduce le combinazioni' : `Da ${r.solutions.length} a circa ${fmtCombos(after(r, s.gain))} combinazioni`}</span><span>Vittoria diretta: ${pct(s.win)}</span></div><button style="margin-top:7px" onclick="useMove(${s.cards.join(',')})">Usa ipotesi</button></div>`;
+    html += `<div class="strategy"><small>${i === 0 ? 'MOSSA CONSIGLIATA' : s.tie ? 'Informazione simile' : 'Alternativa'}</small>${i === 0 ? cardRow(s.cards) : `<h3>${cardList(s.cards)}</h3>`}<div class="row spread tiny"><span>${focusLine(r, s)}${s.impact ? '' : leakLine(s)}${s.gain < 0.005 ? 'Non riduce le combinazioni' : `Da ${r.solutions.length} a circa ${fmtCombos(after(r, s.gain))} combinazioni`}</span><span>Probabilità di risolvere · ${r.exactStrategy ? '' : '≈'}${pct(s.resolve)}</span></div>${exposureDetails(s, r)}<button style="margin-top:7px" onclick="useMove(${s.cards.join(',')})">Usa ipotesi</button></div>`;
   html += '</div><div class="panel"><h2>Soluzioni più probabili</h2>' + r.solutions.slice(0, 10).map(s => `<div class="row spread turn"><span>${cardList(s.cards)}</span><b>${pct(s.weight / den)}</b></div>`).join('') + '</div>';
   const y = window.scrollY;
   d.innerHTML = html; d.classList.remove('updating');
@@ -296,14 +299,14 @@ function blockAdvice(r, den) {
   if (!options.length) return head + `<p class="tiny">${who} è vicino alla soluzione, ma tra le stanze selezionate non ce n'è una sicuramente sbagliata dove portarlo.</p></div>`;
   // Far from the likely crime room first (when the board is known), then the most informative.
   options.sort((a, b) => (a.dist != null && b.dist != null ? Math.round(b.dist) - Math.round(a.dist) : 0) || b.gain - a.gain);
-  const m = options[0], loss = Math.max(0, r.bestGain - m.gain), room = label(m.cards[2]);
+  const m = options[0], recommended = r.strategy[0].gain, loss = recommended - m.gain, room = label(m.cards[2]);
   const crime = `${label(target)}${roomP(target) > 0.999 ? '' : ', ' + pct(roomP(target))}`;
   const many = game.rooms.length > 1 && options.length > 1 ? ' tra quelle selezionate' : '';
   const where = m.dist != null
     ? (known ? `la più lontana dalla stanza del delitto (${crime})${many}` : `la più lontana dalle stanze più probabili del delitto${many}`)
     : (known ? `lontano dalla stanza del delitto (${crime})` : 'una stanza che non è quella del delitto');
-  const cost = loss < 0.01 ? 'Ti fa scoprire quanto la mossa consigliata.'
-    : `Dopo la risposta ti restano in media circa ${fmtCombos(after(r, m.gain))} combinazioni, contro ${fmtCombos(after(r, r.bestGain))} con la mossa consigliata.`;
+  const cost = Math.abs(loss) < 0.01 ? 'Ti fa scoprire quanto la mossa consigliata.'
+    : `Dopo la risposta ti restano in media circa ${fmtCombos(after(r, m.gain))} combinazioni, contro ${fmtCombos(after(r, recommended))} con la mossa consigliata.`;
   const pick = game.rooms.length ? '' : '<p class="muted tiny">Seleziona le stanze raggiungibili per sapere da dove farlo.</p>';
   return head + `<h3>${cardList(m.cards)}</h3>
     <p class="tiny">Nominando ${who}, la sua pedina viene spostata nella tua stanza: ${room}, ${where}. Al suo turno dovrà fare l'ipotesi da lì o camminare per tornare indietro.</p>
@@ -428,12 +431,27 @@ const FOCUS_HINT = {
 };
 // How many candidates are left in a category, and how many after a move on average.
 const candidates = (r, k) => { const d = D(); return d.cats[k].filter((_, i) => r.envCount[d.offsets[k] + i] > 0).length; };
+// All rivals see who answered, but they started with different private information.
+function exposureDetails(move, r) {
+  if (!move.impact?.length) return '';
+  const runs = r.rivals.find(x => x.player === move.impact[0].player).runs;
+  const bits = n => n.toLocaleString('it-IT', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const risk = move.risk > 0 ? '≈ ' + pct(move.risk) : 'nessun caso osservato';
+  return `<details class="howto"><summary>Rischio che un rivale risolva prima di te · ${risk}</summary>
+    <p class="tiny">Stima su ${runs} scenari in cui simuliamo la tua domanda. Il rischio è che un rivale scopra la soluzione grazie alla risposta pubblica mentre tu resti nel dubbio. Alcuni casi possono sfuggire alla simulazione.</p>
+    <p class="tiny">Quanto scopre ciascuno, in bit. Un valore più alto indica che riveli di più. Il rivale più vicino è in cima.</p>
+    ${move.impact.map(x => `<div class="turn tiny"><b>${pl(x.player)}</b><br>Colpevole ${bits(x.gains[0])} · Arma ${bits(x.gains[1])} · Stanza ${bits(x.gains[2])}</div>`).join('')}
+  </details>`;
+}
+
 function focusPicker(r) {
   const f = [0, 1, 2].includes(game.focus) ? game.focus : null;
   const settled = f != null && candidates(r, f) === 1;
   return `<label>Cosa scoprire prima</label><div class="seg seg4">${FOCUS.map(([v, t]) => `<button type="button" class="${f === v ? 'active' : ''}" onclick="setFocus(${v})">${t}</button>`).join('')}</div>
+    <label><input type="checkbox" onchange="setDiscreet(this.checked)" ${game.discreet ? 'checked' : ''}> Proteggi gli indizi</label>
+    ${game.discreet ? '<p class="tiny muted">Il motore valuta cosa scopre ciascun avversario e dà più peso a chi è vicino alla soluzione.' + (f === 2 ? ' Con Stanza cerca di tenere nascosti anche il colpevole e l’arma.' : '') + '</p>' : ''}
     ${settled && f === 2 ? roomFoundTip(r) : ''}
-    <p class="muted tiny">${settled ? `${['Il colpevole', 'L’arma', 'La stanza'][f]} è già ${f === 1 || f === 2 ? 'certa' : 'certo'}: le mosse puntano a tutta la soluzione.` : FOCUS_HINT[f]}${f != null && !settled ? ` Per non aiutare gli altri, tra le mosse entro il 10% dalla migliore l’app sceglie quella che al tavolo rivela meno ${['sul colpevole', 'sull’arma', 'sulla stanza'][f]} (chi risponde lo vedono tutti). Il segnale più forte è un’ipotesi a cui nessuno risponde: per evitarla l’app preferisce un <b>tappo</b>, una carta che sai in mano a un avversario, così qualcuno risponde sempre.` : ''}</p>`;
+    <p class="muted tiny">${settled ? `${['Il colpevole', 'L’arma', 'La stanza'][f]} è già ${f === 1 || f === 2 ? 'certa' : 'certo'}: le mosse puntano a tutta la soluzione.` : f == null && game.discreet ? 'Considera l’intera soluzione.' : FOCUS_HINT[f]}${f != null && !settled && !game.discreet ? ` Tra le mosse entro il 10% dalla migliore, l’app privilegia la probabilità di risolvere subito. A parità, sceglie quella che al tavolo rivela meno ${['sul colpevole', 'sull’arma', 'sulla stanza'][f]} (chi risponde lo vedono tutti). Il segnale più forte è un’ipotesi a cui nessuno risponde: per evitarla l’app preferisce un <b>tappo</b>, una carta che sai in mano a un avversario, così qualcuno risponde sempre.` : ''}</p>`;
 }
 // Room known: ask from a room that is one of my cards, so nobody can show it and every answer is about the rest.
 function roomFoundTip(r) {
@@ -459,6 +477,7 @@ const leakLine = s => {
   const [lo, hi] = s.hide == null ? [0.5, 1] : [0.25, 0.6];
   return v == null ? '' : `al tavolo rivela ${v < lo ? 'poco' : v < hi ? 'abbastanza' : 'molto'}${what} · `;
 };
+function setDiscreet(v) { game.discreet = v; calculate(true); }
 function setFocus(v) { game.focus = v; calculate(true); }
 function roomChange(c, v) { game.rooms = v ? [...new Set([...game.rooms, c])] : game.rooms.filter(x => x !== c); calculate(true); }
 
@@ -744,7 +763,10 @@ function renderSetup() {
     ${listEditor(2, 'rooms', LIMITS.rooms)}
     <button type="button" id="classicDeck">Ripristina armi e stanze classiche</button>
   </details>
-  <details class="panel"><summary>Modello comportamentale (sperimentale)</summary><label><input id="beh" type="checkbox" ${game.behavior ? 'checked' : ''}> Usa pesi comportamentali</label><p class="muted tiny">Le ipotesi che contengono molte carte proprie possono ricevere un peso minore. Nessun peso annulla una distribuzione logicamente possibile. Le ripetizioni identiche contano una volta.</p>${[0, 1, 2, 3].map(i => `<label>${i} carte proprie — peso relativo (0,001–1)</label><input id="w${i}" type="number" min="0.001" max="1" step="0.001" value="${game.weights[i]}">`).join('')}<button id="saveBehavior">Applica modello</button></details>
+  <details class="panel"><summary>Modello comportamentale (sperimentale)</summary>
+    <label><input id="preferRepeats" type="checkbox" ${game.preferRepeats === false ? '' : 'checked'}> Gli avversari preferiscono ripetere una carta già mostrata a te</label>
+    <p class="muted tiny">Tra una carta già mostrata e una nuova, il motore stima il 90% di probabilità per la prima. Disattiva per simulare una scelta casuale. Cambia solo la valutazione delle domande.</p>
+    <label><input id="beh" type="checkbox" ${game.behavior ? 'checked' : ''}> Usa pesi comportamentali</label><p class="muted tiny">Le ipotesi che contengono molte carte proprie possono ricevere un peso minore. Nessun peso annulla una distribuzione logicamente possibile. Le ripetizioni identiche contano una volta.</p>${[0, 1, 2, 3].map(i => `<label>${i} carte proprie — peso relativo (0,001–1)</label><input id="w${i}" type="number" min="0.001" max="1" step="0.001" value="${game.weights[i]}">`).join('')}<button id="saveBehavior">Applica modello</button></details>
   ${archivePanel()}
   <div class="panel"><h2>Nuova partita</h2><p class="muted tiny">Cancella eventi e carte in mano e rimette le sei pedine classiche; armi e stanze restano. Per salvare prima la partita usa “Registra fine partita”.</p><button onclick="resetGame()">Azzera</button></div>`},
   ];
@@ -847,6 +869,7 @@ function renderSetup() {
   if ($('saveBehavior')) $('saveBehavior').onclick = () => {
     const weights = [0, 1, 2, 3].map(i => +$('w' + i).value);
     if (weights.some(x => !(x >= .001 && x <= 1))) return notify('Ogni peso deve essere tra 0,001 e 1.', 'Pesi non validi');
+    game.preferRepeats = $('preferRepeats').checked;
     game.weights = weights; game.behavior = $('beh').checked; setupDraft = null; calculate(); show('dashboard');
   };
 }

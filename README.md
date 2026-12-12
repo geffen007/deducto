@@ -28,7 +28,10 @@ Aprire http://localhost:8080. Per installazione PWA su telefono, pubblicare la c
 - "Chi è più vicino" stima quante combinazioni restano a ogni avversario: per alcune distribuzioni compatibili il motore ricalcola la partita dal suo punto di vista (sua mano, carte che gli sono state mostrate, eventi pubblici). Il consiglio sull'accusa ne tiene conto.
 - "Allontana …": quando un avversario è vicino alla soluzione o più avanti di te, l'app propone un'ipotesi che nomina il suo personaggio. Nominare un personaggio sposta la sua pedina nella tua stanza, quindi la stanza proposta è tra quelle raggiungibili, è sicuramente sbagliata e, sulla plancia classica, è la più lontana dalle stanze probabili del delitto (i passaggi segreti contano). L'app confronta quante combinazioni ti restano in media con quella mossa e con la mossa consigliata. Con stanze diverse da quelle classiche la distanza non è nota e conta solo l'informazione.
 - Quando devi mostrare una carta e ne hai più di una, l'app consiglia quella che chi chiede ha già visto, poi una già mostrata ad altri, poi una della categoria più numerosa.
-- "Cosa scoprire prima" (Tutto, Stanza, Arma, Colpevole) sceglie l'obiettivo delle mosse: con una categoria, la mossa consigliata è quella che dà più informazione su quella categoria e, a parità, sull'intera soluzione; ogni mossa mostra anche quanti candidati restano in quella categoria. Quando la categoria è certa si torna a tutta la soluzione. L'obiettivo predefinito è **Stanza**: armi e colpevole si deducono spesso dalle mosse degli altri, mentre le stanze sono di più e costano movimento. Con una categoria scelta le ipotesi sono anche **discrete**: entro il 10% dalla migliore, l'app sceglie quella che al tavolo rivela meno **sulla categoria cercata** (stima dell'informazione che dà a tutti sapere chi risponde), poi quella con meno probabilità che nessuno risponda, poi quella con più carte tue e senza carte già certe nella busta. Un'ipotesi senza risposta è il segnale più forte per chi ascolta, quindi l'app preferisce un **tappo**: una carta che sai in mano a un avversario, così qualcuno risponde sempre. Ogni mossa indica il tappo (o la probabilità che nessuno risponda) e se al tavolo rivela poco, abbastanza o molto sulla categoria. Quando la stanza è certa, l'app consiglia di fare le ipotesi da una stanza che è tua carta.
+- **Cosa scoprire prima** permette di scegliere Tutto, Stanza (predefinita), Arma o Colpevole. Con la protezione disattivata e una categoria selezionata, il motore considera le domande entro il 10% del miglior guadagno di informazione su quella categoria, con una tolleranza minima di 0,03 bit se usa il campionamento. Tra queste privilegia la probabilità di risolvere subito. A parità cerca di rivelare meno al tavolo, evitare il silenzio e usare carte tue. Un **tappo** è una carta che sai in mano a un avversario, così qualcuno risponde sempre. Se la categoria è già certa tutte le domande superano il filtro iniziale. Con **Tutto** il motore massimizza l'informazione sulla soluzione completa e usa la probabilità di risolvere per scegliere tra domande equivalenti.
+- **Proteggi gli indizi** è attivo come impostazione iniziale in Indagine, con obiettivo Stanza. Per ogni domanda puoi aprire il dettaglio del rischio e vedere quanto potrebbero imparare i singoli avversari su colpevole, arma e stanza. Disattiva la casella per usare la strategia precedente. La scelta si salva con la partita.
+- **Probabilità di risolvere** indica quanto è probabile che dopo la domanda resti una sola soluzione. Contano sia il silenzio sia le risposte che, considerando chi ha passato e la carta mostrata, eliminano tutte le alternative. Anche una domanda con carte tue può essere decisiva. Per vincere devi ancora poter accusare prima degli altri.
+- In **Partita → Altro → Modello comportamentale** puoi disattivare la preferenza per le carte già mostrate a te e tornare alla scelta casuale con **Applica modello**. La preferenza è attiva di default anche quando i pesi sulle ipotesi sono disattivati.
 - Selezionare le stanze raggiungibili nel pannello Indagine; lasciare vuoto per tutte le stanze. Ogni ipotesi indica quante combinazioni ti aspetti di avere dopo la risposta ("da 12 a circa 4"): è la media, calcolata dall'informazione attesa (ogni bit dimezza le combinazioni).
 - Usare il taccuino per vedere certezza, esclusioni, gruppi e probabilità.
 - Se un evento contraddice i precedenti, l'avviso in alto spiega perché (per esempio "Peach non ha risposto, ma ha sicuramente Adler") e permette di correggerlo o eliminarlo: eliminarlo equivale a un turno saltato, quindi le deduzioni restano corrette. "Elimina" c'è anche quando si modifica un evento. Lo stesso vale per gli eventi impossibili da soli (per esempio non hai risposto pur avendo una carta chiesta); il modulo del Turno li segnala già prima di registrarli.
@@ -37,7 +40,61 @@ Aprire http://localhost:8080. Per installazione PWA su telefono, pubblicare la c
 
 ## Algoritmo
 
-`engine.js`: programmazione dinamica carta per carta. Lo stato tiene quante carte mancano a ogni avversario, quali categorie hanno già la carta nella busta e quali gruppi "ha almeno una di queste carte" sono ancora aperti; gli stati che differiscono solo per quale carta è nella busta vengono uniti e la distribuzione congiunta della busta è ricostruita in un secondo passaggio. Conteggi e margini esatti, verificati contro il vecchio motore sulla partita classica e contro l'enumerazione completa su mazzi piccoli. Il modello comportamentale è euristico, non calibrato, e penalizza le ipotesi contenenti tre carte proprie; con il campionamento le probabilità pesate sono stime, la certezza resta logica. La strategia massimizza la riduzione attesa dell'entropia della soluzione, con scelta casuale tra carte mostrabili; calcolo esatto finché distribuzioni × stanze candidate ≤ 40000, altrimenti campionamento riproducibile di 5000 distribuzioni. Con il campionamento, le ipotesi entro 0,03 bit dalla migliore sono considerate equivalenti e tra queste si preferisce quella con più probabilità di vittoria diretta. Un'accusa sbagliata si conta forzando quelle tre carte nella busta e sottraendo; il campionamento scarta le buste escluse. Una carta vista è un vincolo di possesso. Se gli eventi sono incompatibili, una ricerca binaria sui prefissi indica il primo turno in contraddizione e se eliminarlo rende la partita coerente. Le probabilità della busta sono esatte rispetto al modello anche quando la strategia è campionata.
+`engine.js`: programmazione dinamica carta per carta. Lo stato tiene quante carte mancano a ogni avversario, quali categorie hanno già la carta nella busta e quali gruppi "ha almeno una di queste carte" sono ancora aperti; gli stati che differiscono solo per quale carta è nella busta vengono uniti e la distribuzione congiunta della busta è ricostruita in un secondo passaggio. Conteggi e margini esatti, verificati contro il vecchio motore sulla partita classica e contro l'enumerazione completa su mazzi piccoli. Il modello comportamentale è euristico, non calibrato, e penalizza le ipotesi contenenti tre carte proprie; con il campionamento le probabilità pesate sono stime, la certezza resta logica.
+
+La strategia calcola la riduzione attesa dell'entropia enumerando tutte le distribuzioni se distribuzioni × stanze candidate ≤ 40000. Altrimenti usa 5000 campioni riproducibili e considera equivalenti in modalità Tutto i guadagni entro 0,03 bit dal migliore. Per simulare la prossima risposta, con probabilità 0,8 sceglie in modo uniforme tra le carte già mostrate a te, se presenti, e altrimenti tra tutte le carte mostrabili. Il restante 0,2 è sempre uniforme tra tutte. Con una carta nota e una nuova si ottiene 90% contro 10%. È un'ipotesi euristica, indipendente dalle carte viste per caso e dai pesi sulle ipotesi passate. Non modifica i vincoli né il conteggio delle soluzioni.
+
+Per ogni domanda, `resolve` somma le probabilità degli esiti che lasciano una sola busta possibile. Quando si campiona si verifica l'unicità sui vincoli completi per ogni esito candidato. Le frequenze restano stime e un esito raro potrebbe mancare dal campione. Il campo `win` conserva la probabilità della sola terna proposta.
+
+Un'accusa sbagliata si conta forzando quelle tre carte nella busta e sottraendo; il campionamento scarta le buste escluse. Una carta vista è un vincolo di possesso. Se gli eventi sono incompatibili, una ricerca binaria sui prefissi indica il primo turno in contraddizione e se eliminarlo rende la partita coerente. Le probabilità della busta sono esatte rispetto al modello anche quando la strategia è campionata.
+
+## Protezione degli indizi
+
+Il motore confronta le domande sugli stessi scenari campionati fra le distribuzioni compatibili. Di norma ne usa 20 e si ferma a 6 quando tutti i rivali sono ancora lontani. Per ogni avversario attivo ricostruisce mano, passaggi, risposte pubbliche e carte ricevute (simulate se ignote). Una carta vista per caso da noi resta privata. A ogni nuova domanda il rivale osserva chi ha risposto o il silenzio. Solo chi chiede vede la carta.
+
+Per ogni scenario e avversario il motore considera fino a 1024 distribuzioni dal suo punto di vista. Filtra quelle compatibili con la risposta pubblica e misura per categoria quanto cambia la distribuzione di probabilità (divergenza KL in bit dalla precedente). Se nel campione resta una sola soluzione o manca la risposta, ricontrolla i vincoli esatti. Il rischio è la frequenza stimata con cui almeno un avversario attivo scopre la soluzione grazie alla domanda mentre chi chiede non la scopre. Si escludono chi la sapeva già e i casi in cui possiamo accusare subito. Nessun caso osservato non garantisce rischio nullo.
+
+Il punteggio è euristico. Al guadagno informativo personale sottrae la somma delle informazioni per categoria rivelate ai rivali (metà peso al più vicino e metà alla media del tavolo avversario). Aggiunge due volte la differenza tra la probabilità di risolvere e il rischio. Raggruppa i punteggi per passi di 0,05, mantenendo l'ordine precedente in caso di parità. Una soluzione garantita da tutte le risposte nell'enumerazione completa ha priorità.
+
+Con una categoria si mantiene la tolleranza del 10% (minimo 0,03 bit sul campione). Con Tutto o se la categoria non offre più guadagno, si valutano alternative con almeno il 75% del miglior guadagno complessivo. La raccomandazione di partenza resta sempre disponibile. Con Stanza, salvo soluzione garantita, si cambia domanda solo se le stime per colpevole, arma e rischio non aumentano rispetto a quella raccomandazione.
+
+## Sfida tra strategie
+
+Eseguire `node simulate.js tavolo 120` per ripetere le 480 partite. Ogni distribuzione è giocata quattro volte ruotando le strategie fra i posti. I primi 60 semi sono riservati alle prove esplorative. Ogni giocatore usa lo stesso motore con la propria mano e il proprio storico. Tutti preferiscono ripetere una carta già mostrata allo stesso giocatore. Ciascun turno offre due stanze casuali distinte. Si accusa con certezza all'inizio o alla fine del proprio turno.
+
+| Strategia | Vittorie | Domande | Colpevole | Arma | Almeno uno dei due | Intera soluzione |
+|---|---:|---:|---:|---:|---:|---:|
+| Stanza | 90 | 1962 | 60 | 47 | 100 | 26 |
+| Stanza con protezione | 93 | 1969 | 42 | 29 | 68 | 22 |
+| Tutto | 135 | 1981 | 82 | 106 | 160 | 30 |
+| Tutto con protezione | 162 | 1990 | 60 | 66 | 113 | 8 |
+
+Le ultime quattro colonne contano le domande che hanno reso certo il rispettivo indizio ad almeno un avversario mentre chi chiedeva rimaneva senza soluzione. Il simulatore controlla gli indizi effettivi di ogni partecipante prima e dopo la domanda. Una domanda può svelare sia arma sia colpevole. Le 480 partite derivano da 120 distribuzioni e non sono indipendenti. Il confronto non include i tempi di movimento sulla plancia né giocatori umani.
+
+## Confronto su partite simulate
+
+Per isolare i primi due miglioramenti (carte ripetute e probabilità di risolvere) il confronto seguente disattiva la simulazione dei rivali. Per confrontare il motore con la versione precedente dalla radice del repository con la cronologia Git disponibile, eseguire in una shell POSIX
+
+```sh
+baseline_dir=$(mktemp -d)
+git show 8c8e8c6:engine.js > "$baseline_dir/engine.js"
+node simulate.js "$baseline_dir/engine.js" 300 stanza
+node simulate.js "$baseline_dir/engine.js" 300 tutto
+node simulate.js uniforme 300 stanza
+```
+
+L'ultimo comando confronta il nuovo motore senza e con la preferenza per le carte già mostrate. Il simulatore usa gli stessi 300 semi per ogni scenario. Cambia a rotazione il posto del motore tra quattro giocatori con mazzo classico. Ogni turno offre due stanze casuali distinte, senza simulare la plancia. I tre avversari deducono con gli stessi vincoli logici e scelgono casualmente tra le carte ancora candidate, usando anche carte proprie per categorie risolte. Ogni giocatore vede solo i propri indizi privati e gli eventi pubblici. Tutti rispondono secondo la regola dello scenario. In “Ripetizione” ripropongono sempre una carta già mostrata a chi chiede, quando possibile. In “Casuale” estraggono a sorte tra tutte le carte mostrabili.
+
+Vince il primo giocatore che conosce con certezza la soluzione all'inizio o alla fine del proprio turno. Per misurare il tempo di deduzione si continua anche dopo la vittoria di un avversario. Le partite ancora irrisolte dopo 24 turni personali pesano 25 nella media. I risultati descrivono queste condizioni simulate e non misurano il gioco su plancia o contro persone.
+
+| Obiettivo | Risposte | Vittorie su 300 prima → dopo | Turni medi prima → dopo | Irrisolte prima → dopo |
+|---|---|---:|---:|---:|
+| Stanza | Ripetizione | 32 → 109 | 8,183 → 5,777 | 16 → 0 |
+| Stanza | Casuale | 33 → 108 | 8,147 → 5,763 | 15 → 0 |
+| Tutto | Ripetizione | 107 → 109 | 5,587 → 5,583 | 0 → 0 |
+| Tutto | Casuale | 107 → 108 | 5,590 → 5,590 | 0 → 0 |
+
+Con Stanza il vantaggio osservato deriva soprattutto dalla priorità data alle risposte decisive prima della discrezione. Isolando la preferenza per le carte già mostrate si guadagnano due vittorie e se ne perdono due in ciascuno scenario. Il totale resta quindi 109 e 108. Con Tutto le differenze osservate sono troppo piccole per concludere che il nuovo motore sia più forte.
 
 ## Sorgenti e test
 

@@ -11,7 +11,7 @@ assert.throws(()=>solve(corrupt),e=>e.turn===10&&/Senza il turno #10/.test(e.mes
 assert.equal(solve({...corrupt,turns:corrupt.turns.slice(0,9),countOnly:true}).total>0,true);
 r=solve({...demo,turns:demo.turns.slice(0,28)});assert.equal(r.exactStrategy,true);assert.equal(r.strategy[0].tie,true);assert.ok(r.tieCount>=1);
 r=solve({...demo,turns:demo.turns.slice(0,4),rooms:[]});assert.equal(r.exactStrategy,false);assert.ok(r.strategy.slice(0,r.tieCount).every(s=>s.tie&&r.strategy[0].gain-s.gain<=r.tieMargin+0.1));
-for(let i=1;i<r.tieCount;i++)assert.ok(r.strategy[i-1].win>=r.strategy[i].win);
+for(let i=1;i<Math.min(r.tieCount,r.strategy.length);i++)assert.ok(r.strategy[i-1].resolve>=r.strategy[i].resolve-1e-9);
 r=solve({...demo,turns:demo.turns.slice(0,16),rooms:[15]});assert.equal(r.exactStrategy,true);
 console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia esatta, modello comportamentale, contraddizioni e turno colpevole.');
 // Non-classic decks: compare with brute-force enumeration on small decks with random turns.
@@ -182,11 +182,11 @@ console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia 
   for (const focus of [0, 1, 2]) {
     const r = S({...base, focus});
     const best = Math.max(...r.moves.map(m => m.gains[focus]));
-    // The first move is within 10% of the best information on the target, and as discreet as possible among those.
+    // Among near-optimal moves, prefer solving now, then discretion.
     assert.ok(r.strategy[0].gains[focus] >= 0.9 * best - 1e-9, 'obiettivo ' + focus);
     // ... and among those, it tells the table the least about the target, then is least likely to go unanswered,
     // then uses most of my own cards.
-    const t = r.strategy[0], key = x => [Math.round(x.hide * 20), Math.round(x.noAnswer * 20), -x.disc];
+    const t = r.strategy[0], key = x => [-Math.round(x.resolve * 1e9), Math.round(x.hide * 20), Math.round(x.noAnswer * 20), -x.disc];
     const cmp = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
     assert.ok(r.strategy.every(x => !x.ok || cmp(key(x), key(t)) >= 0), 'discrezione ' + focus);
     assert.ok(r.strategy.every(x => x.leak >= 0 && x.leak <= x.gain + 1e-9), 'chi ascolta impara al massimo quanto me');
@@ -201,4 +201,71 @@ console.log('OK: conteggi iniziali, margini, replay, strategia, pareggi, soglia 
     assert.ok(r.strategy.filter(x => x.tie).every(x => Math.abs(x.gain - r.strategy[0].gain) < 1e-9 && x.disc === r.strategy[0].disc), 'equivalenti ' + focus);
   }
   console.log('OK: obiettivo della strategia per categoria.');
+}
+
+// Two equally likely deals: B holds room 4 and one of the two weapons.
+// The other weapon is in the envelope. C has room 5.
+{
+  const game = {
+    players: ['A', 'B', 'C'], me: 0, counts: [1, 2, 1], own: [0], rivals: false,
+    deck: {suspects: ['a','b'], weapons: ['c','d'], rooms: ['e','f','g']},
+    rooms: [4], turns: [{type: 'seen', reply: 2, card: 5}, {type: 'seen', reply: 1, card: 4}]
+  };
+  const seen = solve(game);
+  const history = [game.turns[0], {ask: 0, reply: 1, cards: [0,2,4], card: 4}];
+  const shown = solve({...game, turns: history});
+  const uniform = solve({...game, turns: history, preferRepeats: false});
+  assert.equal(seen.total, 2);
+  assert.deepEqual(seen.solutions, shown.solutions);
+  // B can show the requested weapon half the time. Only that answer solves.
+  assert.equal(seen.strategy[0].resolve, 0.25);
+  assert.equal(uniform.strategy[0].resolve, 0.25);
+  assert.ok(Math.abs(shown.strategy[0].resolve - 0.05) < 1e-10);
+  assert.ok(shown.strategy[0].gain < seen.strategy[0].gain);
+  const free = solve({...game, rooms: [6]}).strategy.find(s => s.cards[0] === 0);
+  assert.equal(free.win, 0); // I hold the suspect.
+  assert.equal(free.noAnswer, 0.5);
+  assert.equal(free.resolve, 1); // Both silence and a shown weapon settle the case.
+  const focused = solve({...game, rooms: [4,6], focus: 2});
+  assert.equal(focused.strategy[0].cards[2], 6); // Solving takes priority over a guaranteed reply.
+  // A single sampled deal would make every observation appear decisive.
+  const sampled = solve({...game, exactBudget: 0, samples: 1});
+  assert.ok(sampled.strategy.every(s => s.resolve < 1));
+  assert.ok(sampled.strategy.some(s => s.resolve === 0));
+  console.log('OK: carte già mostrate, risposte decisive e controllo dei campioni incompleti.');
+}
+
+// A always holds 0. B has already asked about 1,2,4 without a response.
+// C may solve when A repeats that question, but only if A solves too.
+{
+  const game = {
+    players: ['A', 'B', 'C'], me: 0, counts: [1, 2, 1], own: [0],
+    deck: {suspects: ['a','b'], weapons: ['c','d'], rooms: ['e','f','g']},
+    rooms: [4,6], turns: [{ask: 1, reply: -1, cards: [1,2,4]}], discreet: true
+  };
+  const r = solve(game);
+  const same = r.strategy.find(s => s.cards.join() === '1,2,4');
+  assert.ok(same.impact.find(x => x.player === 2).risk > 0);
+  assert.equal(same.risk, 0);
+  assert.ok(r.strategy.find(s => s.cards.join() === '1,2,6').risk > 0);
+  const out = solve({...game, turns: [...game.turns, {type: 'accuse', ask: 1, cards: [0,2,4]}]});
+  assert.ok(out.strategy.every(s => s.impact.length === 1 && s.impact[0].player === 2 && s.risk === 0));
+
+  // If B knows he holds room 4 and always replies first, he learns
+  // nothing. C only observes the response, not the card passed to A.
+  const known = solve({...game, turns: [{type: 'seen', reply: 1, card: 4}, {type: 'seen', reply: 2, card: 5}]});
+  const move = known.strategy.find(s => s.cards.join() === '0,2,4');
+  assert.deepEqual(move.impact.find(x => x.player === 1).gains, [0,0,0]);
+  const listener = move.impact.find(x => x.player === 2);
+  assert.ok(listener.gains[1] > 0 && listener.gains[1] < 0.1);
+  assert.equal(known.strategy[0].resolve, 1);
+
+  const state = {...demo, turns: demo.turns.slice(0, 20), rooms: [15,19]};
+  const previous = solve(state), protectedGame = solve({...state, discreet: true});
+  assert.deepEqual(protectedGame.solutions, previous.solutions);
+  const original = protectedGame.strategy.find(s => s.cards.join() === previous.strategy[0].cards.join());
+  const top = protectedGame.strategy[0];
+  assert.ok(top.exposure[0] < original.exposure[0] && top.exposure[1] < original.exposure[1]);
+  assert.ok(top.gain >= 0.75 * previous.bestGain);
+  console.log('OK: conoscenze private, soluzioni simultanee, eliminazioni e discrezione.');
 }

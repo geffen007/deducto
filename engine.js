@@ -9,6 +9,9 @@
 const EXACT_BUDGET = 40000, SAMPLES = 5000;
 // Sampled information gains within this margin of the best are reported as ties (≈2 standard deviations at 5000 samples).
 const TIE_MARGIN = 0.03;
+// In four out of five decisions prefer a card already shown to the asker.
+// The remaining uniform choice keeps every legal response possible.
+const REPEAT_BIAS = 0.8;
 const CLASSIC_DECK = {
   suspects: ['Scarlett', 'Adler', 'Peach', 'Peacock', 'Plum', 'Mustard'],
   weapons: ['Pugnale', 'Candeliere', 'Corda', 'Tubo di piombo', 'Chiave inglese', 'Pistola'],
@@ -30,7 +33,60 @@ function deckInfo(game) {
   return {cats, sizes, offsets, total, catOf, names: cats.flat()};
 }
 
-function solve(game) {
+// Public observation from the perspective of a rival. A smaller seat distance
+// means an earlier reply. My own cards and envelope cards cannot answer.
+function publicView(state, deals, exact, asker, deck, envCount, total) {
+  const N = state.players.length, T = deck.total, size = deals.length;
+  const seats = new Uint8Array(size * T), envelopes = new Uint8Array(size * 3);
+  const prior = new Float64Array(T), counts = new Float64Array(T);
+  deals.forEach(({owner}, i) => {
+    for (let c = 0; c < T; c++) {
+      const p = owner[c];
+      seats[i * T + c] = p < 0 || p === asker ? N : (p - asker + N) % N;
+      if (p < 0) {
+        envelopes[i * 3 + deck.catOf(c)] = c;
+        prior[c]++;
+      }
+    }
+  });
+  return (cards, reply) => {
+    const distance = reply < 0 ? N : (reply - asker + N) % N;
+    const [a,b,c] = cards;
+    let matches = 0;
+    counts.fill(0);
+    for (let i = 0; i < size; i++) {
+      const j = i * T;
+      if (Math.min(seats[j+a], seats[j+b], seats[j+c]) !== distance) continue;
+      matches++;
+      for (let k = 0; k < 3; k++) counts[envelopes[i*3+k]]++;
+    }
+    // Information about each category from the public answer (KL divergence).
+    // Only the asker can use the actual card that was shown.
+    const gains = [0, 0, 0];
+    let candidates = 0;
+    for (const n of counts) if (n) candidates++;
+    let solved = candidates === 3;
+    let before = prior, beforeTotal = size;
+    if (!exact && candidates <= 3) {
+      // A rare response may be absent or look conclusive in a sample.
+      // Recompute both the information and the logical finish in that case.
+      const turn = {ask: asker, cards, reply, card: null};
+      const after = solve({...state, turns: [...state.turns, turn], explainOnly: true});
+      solved = after.solutions.length === 1;
+      counts.set(after.envCount);
+      matches = after.total;
+      before = envCount;
+      beforeTotal = total;
+    }
+    for (let x = 0; x < T; x++) if (counts[x] && before[x]) {
+      const p = counts[x] / matches;
+      gains[deck.catOf(x)] += p * Math.log2(p * beforeTotal / before[x]);
+    }
+    return {gains, solved};
+  };
+}
+
+function solve(game, viewFor = null) {
   const {players, me, own, turns, counts} = game;
   const N = players.length, D = deckInfo(game), T = D.total;
   const fail = msg => { throw Error(msg); };
@@ -55,6 +111,8 @@ function solve(game) {
   const groups = Array.from({length: N}, () => []);
   const behavior = Array.from({length: N}, () => []);
   const shown = Array.from({length: N}, () => new Set());
+  const received = new Uint8Array(T);
+  const repeatBias = game.preferRepeats === false ? 0 : REPEAT_BIAS;
   // Excluded envelopes: wrong accusations say "the envelope is not this combination".
   const excluded = [];
   turns.forEach((t, idx) => {
@@ -96,7 +154,11 @@ function solve(game) {
     if (card !== null && card !== undefined && card !== -1) {
       if (reply < 0 || !cards.includes(card)) bad(idx, reply < 0 ? 'C’è una carta mostrata, ma nessuno ha risposto.' : `La carta mostrata (${nm(card)}) non è tra le tre chieste.`);
       if (reply === me) { if (!ownSet.has(card)) bad(idx, `Hai mostrato ${nm(card)}, ma non è tra le tue carte.`); shown[ask].add(card); }
-      else { if (ownSet.has(card)) bad(idx, `${who(reply)} ha mostrato ${nm(card)}, ma è una tua carta.`); required[reply].add(card); }
+      else {
+        if (ownSet.has(card)) bad(idx, `${who(reply)} ha mostrato ${nm(card)}, ma è una tua carta.`);
+        required[reply].add(card);
+        if (ask === me) received[card] = 1; // Each card has exactly one holder.
+      }
     }
     if (ask !== me) behavior[ask].push(cards.filter(c => !ownSet.has(c)));
   });
@@ -322,6 +384,11 @@ function solve(game) {
     }
   }
 
+  if (viewFor != null) return {
+    solutions: E.length,
+    observe: E.length > 1 ? publicView(game, samples, exact, viewFor, D, envCount, total) : null
+  };
+
   // ---- Behavioural weights: ratio estimates on top of exact counts (exact when all distributions are enumerated) ----
   const weighted = !!weights && weights.some(w => w !== 1);
   let envWeight = envCount.slice(), ownWeights = ownCounts.map(r => r.slice());
@@ -345,6 +412,8 @@ function solve(game) {
   // For a few deals drawn from the posterior, the engine is run from each opponent's point of view: his hand, the cards
   // shown to him (drawn when the responder had several), and every public event. The number of envelopes he cannot
   // exclude measures how close he is. It assumes he deduces as well as this app does.
+  const worlds = [];
+  const protect = game.discreet === true && E.length > 1;
   const rivals = (() => {
     if (game.rivals === false) return [];
     const RUNS = game.rivalRuns ?? 20;
@@ -357,6 +426,8 @@ function solve(game) {
       let r = rand(), pick = 0;
       while (pick < samples.length - 1 && (r -= samples[pick].weight) > 0) pick++;
       const o = samples[pick].owner;
+      const world = {owner: o, views: []};
+      if (protect) worlds.push(world);
       opp.forEach((p, h) => {
         if (out[h]) return;
         const view = turns.filter(t => typeOf(t) !== 'seen').map(t => {
@@ -370,10 +441,12 @@ function solve(game) {
         });
         const hand = [];
         for (let c = 0; c < T; c++) if (o[c] === p) hand.push(c);
-        try {
-          const v = solve({players, me: p, own: hand, counts, turns: view, deck: game.deck, envOnly: true});
-          stats[h].runs++; stats[h].logs += Math.log2(v.solutions); if (v.solutions === 1) stats[h].know++;
-        } catch (e) { /* a drawn view can be inconsistent only through floating point; skip it */ }
+        const perspective = {players, me: p, own: hand, counts, turns: view, deck: game.deck};
+        const v = protect
+          ? solve({...perspective, rooms: [D.offsets[2]], samples: 1024, exactBudget: 1024, seed: seed + p}, me)
+          : solve({...perspective, envOnly: true});
+        if (v.observe) world.views.push({player: p, observe: v.observe});
+        stats[h].runs++; stats[h].logs += Math.log2(v.solutions); if (v.solutions === 1) stats[h].know++;
       });
     }
     return opp.map((p, h) => ({player: p, eliminated: out[h], runs: stats[h].runs,
@@ -382,10 +455,10 @@ function solve(game) {
 
   // ---- Strategy: expected entropy reduction of the solution for each suggestion I can make ----
   const ENVS = SS * SW * SR, NS = samples.length;
-  const dist = new Uint8Array(NS * T), inEnv = new Uint8Array(NS * T), envOf = new Uint32Array(NS), wOf = new Float64Array(NS);
+  const dist = new Uint8Array(NS * T), envOf = new Uint32Array(NS), wOf = new Float64Array(NS);
   samples.forEach((s, i) => {
     envOf[i] = s.env; wOf[i] = s.weight;
-    for (let c = 0; c < T; c++) { const o = s.owner[c]; dist[i * T + c] = o < 0 || o === me ? 0 : (o - me + N) % N; inEnv[i * T + c] = o < 0 ? 1 : 0; }
+    for (let c = 0; c < T; c++) { const o = s.owner[c]; dist[i * T + c] = o < 0 || o === me ? 0 : (o - me + N) % N; }
   });
   const xlogx = z => (z > 0 ? z * Math.log2(z) : 0);
   const prior = new Float64Array(ENVS);
@@ -401,10 +474,63 @@ function solve(game) {
   // Public part of the answer: everybody sees who answers (or that nobody does), not the card. Its information about
   // the envelope, measured on my own posterior, estimates how much the table learns from my suggestion.
   const pubTotal = new Float64Array(N + 1), pubEnv = new Float64Array((N + 1) * ENVS);
+  // A single envelope in a sample is only a candidate. Check it against all
+  // legal deals, including rare ones the sampler may have missed.
+  const decisive = (cards, key) => {
+    if (exact) return true;
+    if (!key) {
+      // Silence puts every requested card outside my hand in the envelope.
+      return E.filter(s => cards.every((c, j) => ownSet.has(c) || s.cards[j] === c)).length === 1;
+    }
+    const reply = Math.floor((key - 1) / T), card = (key - 1) % T;
+    const turn = {ask: me, reply, cards, card};
+    return solve({...game, turns: [...turns, turn], envOnly: true}).solutions === 1;
+  };
+  const active = rivals.filter(r => !r.eliminated && r.runs).sort((a,b) => a.combos - b.combos);
+  // Use the same hidden hands for every suggestion. Count a newly solved
+  // rival only once per world, and only if I cannot finish on my turn.
+  function evaluateExposure(move, finishing) {
+    const impact = active.map(r => ({player: r.player, gains: [0,0,0], risk: 0}));
+    const byPlayer = new Map(impact.map(x => [x.player, x]));
+    let risk = 0;
+    for (const {owner, views} of worlds) {
+      let reply = -1;
+      for (let d = 1; d < N; d++) {
+        const seat = (me + d) % N;
+        if (move.cards.some(c => owner[c] === seat)) { reply = seat; break; }
+      }
+      let threatened = false;
+      for (const {player, observe} of views) {
+        const info = observe(move.cards, reply), item = byPlayer.get(player);
+        for (let k = 0; k < 3; k++) item.gains[k] += info.gains[k] / worlds.length;
+        if (info.solved) {
+          item.risk = Math.min(1, item.risk + 1 / worlds.length);
+          threatened = true;
+        }
+      }
+      if (!threatened) continue;
+      let finish = Number(finishing.has(0));
+      if (reply >= 0) {
+        const options = move.cards.filter(c => owner[c] === reply);
+        const repeats = options.filter(c => received[c]);
+        const chance = list => list.filter(c => finishing.has(1 + reply*T + c)).length / list.length;
+        finish = repeats.length ? repeatBias * chance(repeats) + (1 - repeatBias) * chance(options) : chance(options);
+      }
+      risk += (1 - finish) / worlds.length;
+    }
+    // Give the leader half the weight, the whole table the other half.
+    const exposure = [0, 1, 2].map(k => impact.length
+      ? (impact[0].gains[k] + impact.reduce((sum, x) => sum + x.gains[k], 0) / impact.length) / 2 : 0);
+    move.impact = impact;
+    move.risk = Math.min(1, risk);
+    move.exposure = exposure;
+    move.advantage = move.gain - exposure.reduce((a, b) => a + b, 0) + 2 * (move.resolve - move.risk);
+  }
   const strategy = [];
   for (let a = 0; a < SS; a++) for (let b = D.offsets[1]; b < D.offsets[2]; b++) for (const c of candidateRooms) {
     const q = [a, b, c];
-    let win = 0;
+    const finishing = new Set();
+    let resolve = 0;
     for (let i = 0; i < NS; i++) {
       const o = i * T, w = wOf[i], e = envOf[i];
       let best = 99, m0 = -1, m1 = -1, m2 = -1;
@@ -415,23 +541,34 @@ function solve(game) {
       };
       const pk = best === 99 ? 0 : 1 + (me + best) % N;
       pubTotal[pk] += w; pubEnv[pk * ENVS + e] += w;
-      if (best === 99) { if (inEnv[o + a] && inEnv[o + b] && inEnv[o + c]) win += w; add(0, w); continue; }
-      const seat = (me + best) % N, n = 1 + (m1 >= 0) + (m2 >= 0), share = w / n;
-      for (const x of [m0, m1, m2]) if (x >= 0) add(1 + seat * T + x, share);
+      if (best === 99) { add(0, w); continue; }
+      const seat = (me + best) % N, n = 1 + (m1 >= 0) + (m2 >= 0);
+      const repeats = received[m0] + (m1 >= 0 ? received[m1] : 0) + (m2 >= 0 ? received[m2] : 0);
+      const bias = repeats && repeats < n ? repeatBias : 0;
+      const share = w * (1 - bias) / n, extra = bias ? w * bias / repeats : 0;
+      for (const x of [m0, m1, m2]) if (x >= 0) add(1 + seat * T + x, share + received[x] * extra);
     }
     let conditional = 0;
     const condCat = [0, 0, 0];
     for (const key of touched) {
       const t = obsTotal[key];
       const base = key * ENVS;
-      let h = 0;
+      let h = 0, possibilities = 0;
       for (let e = 0; e < ENVS; e++) {
         const v = obsEnv[base + e];
-        if (v) { h -= xlogx(v / t); obsEnv[base + e] = 0; proj[0][catOfEnv[0][e]] += v; proj[1][catOfEnv[1][e]] += v; proj[2][catOfEnv[2][e]] += v; }
+        if (!v) continue;
+        possibilities++;
+        h -= xlogx(v / t); obsEnv[base + e] = 0;
+        for (let k = 0; k < 3; k++) proj[k][catOfEnv[k][e]] += v;
       }
       for (let k = 0; k < 3; k++) { let hk = 0; const a = proj[k]; for (let x = 0; x < a.length; x++) if (a[x]) { hk -= xlogx(a[x] / t); a[x] = 0; } condCat[k] += t * hk; }
+      if (possibilities === 1 && E.length > 1 && decisive(q, key)) {
+        resolve += t;
+        finishing.add(key);
+      }
       conditional += t * h; obsTotal[key] = 0;
     }
+    const guaranteed = exact && finishing.size === touched.length && touched.length > 0;
     touched.length = 0;
     const gains = [0, 1, 2].map(k => Math.max(0, Hcat[k] - condCat[k]));
     let pubCond = 0;
@@ -448,7 +585,11 @@ function solve(game) {
     }
     // leaks[k]: what the table learns about one category (e.g. the room) from who answers.
     const leaks = [0, 1, 2].map(j => Math.max(0, Hcat[j] - pubCat[j]));
-    strategy.push({cards: q, gain: Math.max(0, H - conditional), gains, leak: Math.max(0, H - pubCond), leaks, noAnswer, win});
+    // Keep the original metric for clients that compare the proposed triple itself.
+    const win = q.some(c => ownSet.has(c)) ? 0 : noAnswer;
+    const move = {cards: q, gain: Math.max(0, H - conditional), gains, leak: Math.max(0, H - pubCond), leaks, noAnswer, win, guaranteed, resolve: Math.min(1, resolve)};
+    if (worlds.length && active.length) evaluateExposure(move, finishing);
+    strategy.push(move);
   }
   strategy.sort((a, b) => b.gain - a.gain || b.win - a.win);
   // Best weapon for every suspect and room: lets the interface weigh other goals (e.g. moving an opponent's pawn).
@@ -462,8 +603,9 @@ function solve(game) {
   for (const s of strategy) s.score = Math.round((focus == null ? s.gain : s.gains[focus]) * 1e9) / 1e9;
   strategy.sort((a, b) => b.score - a.score || b.gain - a.gain || b.win - a.win);
   const bestScore = strategy[0]?.score ?? 0;
+  const compareResolve = (a, b) => Math.round(b.resolve * 1e9) - Math.round(a.resolve * 1e9);
   if (focus == null) {
-    // Among moves that are equivalent within the estimation error, prefer the one most likely to win outright.
+    // Break information ties by the probability of solving after any observation.
     for (const s of strategy) s.tie = bestScore - s.score <= margin;
   } else {
     // Discretion: within 10% of the best information on the target, fill the other two places with my own cards
@@ -483,17 +625,42 @@ function solve(game) {
       s.hide = s.leaks[focus];
       s.ok = bestScore - s.score <= tol;
     }
-    // First what the table learns about the target (in steps of 0.05 bit, below the estimation noise), then whether an
-    // unanswered suggestion is possible, then my own cards.
+    // Within tolerance prefer solving now. For equal chances, prefer
+    // discretion, then avoiding silence, then using my own cards.
     const leakStep = s => Math.round(s.hide * 20), silent = s => Math.round(s.noAnswer * 20);
-    strategy.sort((a, b) => (b.ok - a.ok) || (a.ok ? leakStep(a) - leakStep(b) || silent(a) - silent(b) || b.disc - a.disc : 0) || b.score - a.score || b.gain - a.gain || b.win - a.win);
+    strategy.sort((a, b) => (b.ok - a.ok) || (a.ok ? compareResolve(a, b) || leakStep(a) - leakStep(b) || silent(a) - silent(b) || b.disc - a.disc : 0) || b.score - a.score || b.gain - a.gain || b.win - a.win);
     const top = strategy[0];
     for (const s of strategy) s.tie = s.ok && leakStep(s) === leakStep(top) && silent(s) === silent(top) && s.disc === top.disc && top.score - s.score <= margin && Math.abs(top.gain - s.gain) <= margin;
   }
-  const tieCount = strategy.filter(s => s.tie).length;
+  let tieCount = strategy.filter(s => s.tie).length;
   const order = new Map(strategy.map((s, i) => [s, i]));
-  strategy.sort((a, b) => (b.tie - a.tie) || (a.tie ? b.win - a.win : 0) || order.get(a) - order.get(b));
+  strategy.sort((a, b) => (b.tie - a.tie) || (a.tie ? compareResolve(a, b) || b.win - a.win : 0) || order.get(a) - order.get(b));
 
+  if (worlds.length && active.length) {
+    // Preserve the selected objective. With no remaining information on
+    // that category, use the whole envelope as the reference instead.
+    const reference = strategy[0];
+    const eligible = s => {
+      if (s === reference) return true;
+      if (focus != null && bestScore > 1e-9 ? !s.ok : s.gain < 0.75 * bestGain) return false;
+      // In room-first play keep the existing camouflage on suspect and
+      // weapon. Do not trade either away just to improve our total gain.
+      return focus !== 2 || (s.risk <= reference.risk &&
+        s.exposure[0] <= reference.exposure[0] && s.exposure[1] <= reference.exposure[1]);
+    };
+    const rank = s => {
+      if (s.guaranteed) return Infinity;
+      return eligible(s) ? Math.round(s.advantage * 20) : -Infinity;
+    };
+    strategy.sort((a,b) => rank(b) - rank(a));
+    const top = strategy[0];
+    tieCount = 0;
+    for (const s of strategy) {
+      s.tie = rank(s) === rank(top) && Math.abs(top.score - s.score) <= margin;
+      if (s.tie) tieCount++;
+    }
+    strategy.sort((a,b) => b.tie - a.tie);
+  }
   return {
     total, totalW: total, solutions: E.sort((a, b) => b.weight - a.weight), envCount, envWeight, ownCounts, ownWeights,
     groups: groups.map(g => g.map(x => ({num: x.num, cards: x.cards}))), shown: shown.map(s => [...s]),
