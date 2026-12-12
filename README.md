@@ -58,7 +58,24 @@ Il punteggio è euristico. Al guadagno informativo personale sottrae la somma de
 
 Con una categoria si mantiene la tolleranza del 10% (minimo 0,03 bit sul campione). Con Tutto o se la categoria non offre più guadagno, si valutano alternative con almeno il 75% del miglior guadagno complessivo. La raccomandazione di partenza resta sempre disponibile. Con Stanza, salvo soluzione garantita, si cambia domanda solo se le stime per colpevole, arma e rischio non aumentano rispetto a quella raccomandazione.
 
-## Sfida tra strategie
+## Sfida a sei giocatori
+
+Eseguire `node simulate.js` oppure `node simulate.js tavolo6 24` per simulare 96 partite a sei giocatori. Il numero finale indica le distribuzioni. Scegliere un multiplo di tre per bilanciare le coppie di strategie presenti due volte al tavolo.
+
+Ogni giocatore riceve tre carte. Per ogni distribuzione si disputano quattro partite, mantenendo le stesse mani e le stesse stanze disponibili a ciascun turno. Ogni strategia occupa ciascuno dei sei posti una volta. In una partita due strategie hanno due giocatori ciascuna, indipendenti e senza condivisione degli indizi. Il simulatore alterna le coppie su tre distribuzioni. Ogni strategia totalizza 144 partecipazioni su 24 distribuzioni. Le vittorie si misurano per partecipazione, le rivelazioni per domanda.
+
+Come nella prova a quattro, si offrono due stanze casuali distinte a turno, si preferisce mostrare una carta già vista da chi chiede e si accusa solo con certezza, prima o dopo la propria domanda. Le statistiche sulle rivelazioni contano una volta ogni domanda che rende certo il colpevole o l'arma ad almeno un avversario mentre chi chiede resta senza soluzione. La simulazione non considera gli spostamenti sulla plancia. Le quattro partite sulla stessa distribuzione sono correlate.
+
+| Strategia | Vittorie su 144 | Domande | Colpevole | Arma | Almeno uno dei due | Intera soluzione |
+|---|---:|---:|---:|---:|---:|---:|
+| Stanza | 19 (13,19%) | 443 | 13 | 17 | 28 (6,32%) | 11 |
+| Stanza con protezione | 26 (18,06%) | 442 | 19 | 9 | 26 (5,88%) | 12 |
+| Tutto | 22 (15,28%) | 446 | 24 | 30 | 46 (10,31%) | 11 |
+| Tutto con protezione | 29 (20,14%) | 443 | 21 | 20 | 35 (7,90%) | 7 |
+
+Tutto con protezione ha ottenuto tre vittorie in più di Stanza con protezione. Stanza con protezione ha rivelato meno spesso almeno uno dei due indizi, soprattutto grazie all'arma. Rispetto a Stanza senza protezione ha però svelato più spesso il colpevole e una volta in più l'intera soluzione. Il campione di 24 distribuzioni è troppo piccolo per stabilire una classifica definitiva.
+
+## Sfida a quattro giocatori
 
 Eseguire `node simulate.js tavolo 120` per ripetere le 480 partite. Ogni distribuzione è giocata quattro volte ruotando le strategie fra i posti. I primi 60 semi sono riservati alle prove esplorative. Ogni giocatore usa lo stesso motore con la propria mano e il proprio storico. Tutti preferiscono ripetere una carta già mostrata allo stesso giocatore. Ciascun turno offre due stanze casuali distinte. Si accusa con certezza all'inizio o alla fine del proprio turno.
 

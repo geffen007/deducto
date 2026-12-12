@@ -1,10 +1,13 @@
-// Paired race against three bots. See README for the baseline and assumptions.
+// Six-player tournament by default. See README for four-player comparisons.
 const {Worker, isMainThread, parentPort, workerData} = require('node:worker_threads');
 const {availableParallelism} = require('node:os');
 const {resolve} = require('node:path');
 const assert = require('node:assert/strict');
 const {solve} = require('./engine');
-const players = ['A', 'B', 'C', 'D'], counts = [5, 5, 4, 4];
+const mode = process.argv[2] || 'tavolo6';
+const six = isMainThread ? mode === 'tavolo6' : workerData.six;
+const players = six ? ['A', 'B', 'C', 'D', 'E', 'F'] : ['A', 'B', 'C', 'D'];
+const counts = six ? [3, 3, 3, 3, 3, 3] : [5, 5, 4, 4];
 const limit = 24;
 const pick = (items, u) => items[Math.floor(u * items.length)];
 
@@ -15,7 +18,7 @@ const strategies = [
   {name: 'Tutto protetto', focus: null, discreet: true},
 ];
 
-function play(engine, seed, repeat, rotation = null) {
+function play(engine, seed, repeat, lineup = null) {
   // Draw a fixed number of random values per turn, even if nobody responds.
   const rand = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
   const target = seed % players.length;
@@ -27,9 +30,12 @@ function play(engine, seed, repeat, rotation = null) {
   }
   const hands = counts.map(n => deck.splice(0, n));
   const views = players.map((_, me) => ({me, players, counts, own: hands[me], turns: [], rivals: false}));
-  const race = rotation !== null;
-  const seat = p => (p + rotation) % players.length;
-  const stats = strategies.map(() => ({wins: 0, questions: 0, gifts: 0, suspects: 0, weapons: 0, either: 0}));
+  const race = lineup !== null;
+  const seat = p => lineup[p];
+  const stats = race && strategies.map((_, i) => ({
+    entries: lineup.filter(x => x === i).length, wins: 0, questions: 0,
+    gifts: 0, suspects: 0, weapons: 0, either: 0
+  }));
   // For scoring only. A participant sees none of the other views.
   const knowledge = v => {
     const {solutions} = solve({...v, explainOnly: true});
@@ -48,7 +54,7 @@ function play(engine, seed, repeat, rotation = null) {
       return stats;
     }
     if (ours) turns++;
-    const policy = strategies[seat(ask)];
+    const policy = race && strategies[seat(ask)];
     const state = race ? solve({...view, rooms, focus: policy.focus, discreet: policy.discreet, rivals: policy.discreet})
       : ours ? engine({...view, rooms, focus: workerData.focus}) : solve({...view, explainOnly: true});
     if (state.solutions.length === 1) {
@@ -108,12 +114,25 @@ function play(engine, seed, repeat, rotation = null) {
   return {turns: limit + 1, win: false};
 }
 
+// Every strategy plays every hand once. At six seats rotate which two
+// strategies have a second player, cycling through all pairs in three deals.
+function lineups(i) {
+  const order = [0, 1, 2, 3];
+  if (!six) return order.map(r => order.map(p => (p + r) % 4));
+  const labels = [[0,1,2,3], [0,2,1,3], [0,3,1,2]][i % 3];
+  const seats = [0, 1, 2, 0, 3, 1];
+  const games = order.map(r => seats.map(p => labels[p ^ r]));
+  for (let p = 0; p < players.length; p++) assert.equal(new Set(games.map(g => g[p])).size, 4);
+  return games;
+}
+
 function reportRace(rows) {
-  console.log(rows.length, 'partite a quattro, strategie ruotate su ogni distribuzione');
+  console.log(rows.length, 'partite con', players.length, 'giocatori');
   console.table(strategies.map(({name}, i) => {
     const totals = {name};
     for (const key of Object.keys(rows[0][i])) totals[key] = rows.reduce((sum, r) => sum + r[i][key], 0);
-    return totals;
+    return {...totals, 'vittorie %': (100 * totals.wins / totals.entries).toFixed(2),
+      'indizi %': (100 * totals.either / totals.questions).toFixed(2)};
   }));
 }
 
@@ -134,17 +153,17 @@ function report(rows) {
 }
 
 if (isMainThread) {
-  const size = Number(process.argv[3] || 100);
-  const mode = process.argv[4] || 'stanza';
-  if (!process.argv[2] || !Number.isSafeInteger(size) || size < 1 || !['stanza','tutto'].includes(mode))
-    throw Error('node simulate.js <baseline.js|uniforme|tavolo> [partite per scenario] [stanza|tutto]');
-  const race = process.argv[2] === 'tavolo';
-  const baseline = race || process.argv[2] === 'uniforme' ? null : resolve(process.argv[2]);
-  const focus = mode === 'stanza' ? 2 : null;
-  if (!race) console.log('Obiettivo', mode, '· confronto con', baseline || 'nuovo motore senza preferenza per le carte già mostrate');
+  const size = Number(process.argv[3] || (six ? 24 : 100));
+  const objective = process.argv[4] || 'stanza';
+  if (!Number.isSafeInteger(size) || size < 1 || !['stanza','tutto'].includes(objective))
+    throw Error('node simulate.js <baseline.js|uniforme|tavolo|tavolo6> [distribuzioni] [stanza|tutto]');
+  const race = mode === 'tavolo' || six;
+  const baseline = race || mode === 'uniforme' ? null : resolve(mode);
+  const focus = objective === 'stanza' ? 2 : null;
+  if (!race) console.log('Obiettivo', objective, '· confronto con', baseline || 'nuovo motore senza preferenza per le carte già mostrate');
   const workers = Math.min(6, availableParallelism(), size);
   const tasks = Array.from({length: workers}, (_, start) => new Promise((done, fail) => {
-    const worker = new Worker(__filename, {workerData: {baseline, focus, start, workers, size, race}});
+    const worker = new Worker(__filename, {workerData: {baseline, focus, start, workers, size, race, six}});
     worker.once('message', done);
     worker.once('error', fail);
   }));
@@ -157,7 +176,7 @@ if (isMainThread) {
     // Reserve the first 60 deals for exploratory runs on the four-way race.
     const seed = (0x12345678 + Math.imul(workerData.race ? i + 60 : i, 0x9e3779b9)) >>> 0;
     if (workerData.race) {
-      for (let rotation = 0; rotation < players.length; rotation++) rows.push(play(solve, seed, true, rotation));
+      for (const lineup of lineups(i)) rows.push(play(solve, seed, true, lineup));
       continue;
     }
     for (const repeat of [true, false]) {
