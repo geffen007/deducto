@@ -79,6 +79,17 @@ const cardName = c => D().names[c];
 const mark = (c, n = cardName(c)) => (D().catOf(c) === 0 ? dot(n) : icon(n));
 const label = c => mark(c) + esc(cardName(c));
 const cardList = cs => cs.map(label).join(' · ');
+// Card illustrations in img/<folder>/<slug>.webp; cards without one (custom names) keep the line icon or the dot.
+const ART = {};
+for (const k of ['scarlett', 'plum', 'peacock', 'mustard', 'green', 'orchid', 'white', 'rose', 'peach', 'brunette', 'azure', 'grey', 'rusty', 'sherlock', 'watson', 'moriarty', 'adler', 'meadow-brook']) ART[k] = 'personaggi';
+for (const k of ['pugnale', 'candeliere', 'corda', 'tubo-di-piombo', 'chiave-inglese', 'pistola']) ART[k] = 'armi';
+for (const k of ['cucina', 'sala-da-ballo', 'serra', 'sala-da-biliardo', 'biblioteca', 'studio', 'ingresso', 'salotto', 'sala-da-pranzo']) ART[k] = 'stanze';
+const slug = name => String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const artSrc = name => { const k = slug(name); return ART[k] ? `img/${ART[k]}/${k}.webp` : null; };
+const art = (name, cls = 'art') => { const src = artSrc(name); return src ? `<img class="${cls}" src="${src}" alt="" loading="lazy" decoding="async">` : ''; };
+// Big cards for the move to play or the solution: picture and name, or the icon when there is no picture.
+const cardRow = cs => `<div class="cardrow">${cs.map(c => { const n = cardName(c); return `<figure class="card">${art(n) || `<span class="noart">${mark(c, n)}</span>`}<figcaption>${esc(n)}</figcaption></figure>`; }).join('')}</div>`;
+
 // "Marco (Scarlett)"; just "Scarlett" when the player is named after the piece.
 function playerName(p, g = game) {
   if (p < 0) return 'Nessuno';
@@ -198,7 +209,7 @@ function renderDashboard() {
     '</div>' + (r.solutions.length === 1 ? decoyAdvice(r) : focusPicker(r) + blockAdvice(r, den) + '<p class="muted tiny">' + (r.exactStrategy ? 'Strategia calcolata esattamente' : 'Strategia stimata su ' + num(r.sampleCount) + ' distribuzioni campionate') + '; ipotesi di scelta casuale tra carte mostrabili.</p>');
   if (r.solutions.length > 1 && r.tieCount > 1) html += `<p class="notice tiny">${r.tieCount} ipotesi equivalenti${r.exactStrategy ? '' : ' (le differenze sono sotto il margine di stima)'}: tra queste è consigliata quella con più probabilità di vittoria diretta.</p>`;
   if (r.solutions.length > 1) for (const [i, s] of r.strategy.entries())
-    html += `<div class="strategy"><small>${i === 0 ? 'MOSSA CONSIGLIATA' : s.tie ? 'Equivalente' : 'Alternativa'}</small><h3>${cardList(s.cards)}</h3><div class="row spread tiny"><span>${focusLine(r, s)}${leakLine(s)}${s.gain < 0.005 ? 'Non riduce le combinazioni' : `Da ${r.solutions.length} a circa ${fmtCombos(after(r, s.gain))} combinazioni`}</span><span>Vittoria diretta: ${pct(s.win)}</span></div><button style="margin-top:7px" onclick="useMove(${s.cards.join(',')})">Usa ipotesi</button></div>`;
+    html += `<div class="strategy"><small>${i === 0 ? 'MOSSA CONSIGLIATA' : s.tie ? 'Equivalente' : 'Alternativa'}</small>${i === 0 ? cardRow(s.cards) : `<h3>${cardList(s.cards)}</h3>`}<div class="row spread tiny"><span>${focusLine(r, s)}${leakLine(s)}${s.gain < 0.005 ? 'Non riduce le combinazioni' : `Da ${r.solutions.length} a circa ${fmtCombos(after(r, s.gain))} combinazioni`}</span><span>Vittoria diretta: ${pct(s.win)}</span></div><button style="margin-top:7px" onclick="useMove(${s.cards.join(',')})">Usa ipotesi</button></div>`;
   html += '</div><div class="panel"><h2>Soluzioni più probabili</h2>' + r.solutions.slice(0, 10).map(s => `<div class="row spread turn"><span>${cardList(s.cards)}</span><b>${pct(s.weight / den)}</b></div>`).join('') + '</div>';
   const y = window.scrollY;
   d.innerHTML = html; d.classList.remove('updating');
@@ -224,7 +235,7 @@ function accuseChecks(r, lead) {
 function accuseAdvice(r, den) {
   const [best, second] = r.solutions, p = best.weight / den, lead = leadingRival(r);
   if (r.solutions.length === 1)
-    return `<div class="panel advice go"><div class="eyebrow">Accusa ora</div><h2 class="yes">${cardList(best.cards)}</h2>${accuseChecks(r, lead)}${accuseHelp(best.cards, true)}</div>`;
+    return `<div class="panel advice go"><div class="eyebrow">Accusa ora</div>${cardRow(best.cards)}${accuseChecks(r, lead)}${accuseHelp(best.cards, true)}</div>`;
   const who = lead ? pl(lead.player) : '';
   const [kind, eyebrow, text] = p >= ACCUSE_SAFE
     ? ['go', 'Puoi accusare', `Sbagli circa una volta su ${Math.max(2, Math.round(1 / (1 - p)))}. ` + (lead?.danger ? `${who} potrebbe già sapere la soluzione: non aspettare.` : 'Nessun avversario sembra vicino: un altro turno può darti la certezza.')]
@@ -490,7 +501,7 @@ function renderRecord() {
   if (!Array.isArray(t.cards)) t.cards = defaultRecord().cards;
   if (t.ask == null) t.ask = defaultRecord().ask;
   const d = $('record'), N = game.players.length, deck = D();
-  const chip = (k, v, text, on, color) => `<button type="button" class="chip${on ? ' active' : ''}" data-k="${k}" data-v="${v}" aria-pressed="${on}">${color ? dot(text) : icon(text)}${esc(text)}</button>`;
+  const chip = (k, v, text, on, color, card = k[0] === 'c' || k === 'seen') => { const pic = card ? art(text, 'thumb') : ''; return `<button type="button" class="chip${on ? ' active' : ''}${pic ? ' pic' : ''}" data-k="${k}" data-v="${v}" aria-pressed="${on}">${pic || (color ? dot(text) : icon(text))}<span>${esc(text)}</span></button>`; };
   const playerChips = (k, list, sel) => list.map(i => chip(k, i, playerName(i), i === sel, true)).join('');
   const cardChips = (j, k, sel, skip = () => false) => deck.cats[j].map((_, i) => { const c = deck.offsets[j] + i; return skip(c) ? '' : chip(k, c, cardName(c), sel === c, j === 0); }).join('');
   const recent = recentCombos().filter(cs => cs.join() !== t.cards.join());
@@ -698,7 +709,7 @@ function renderSetup() {
   const catalog = [...new Set([...SUSPECT_CATALOG, ...s.deck.suspects.filter(Boolean)])];
   const extras = s.deck.suspects.filter((n, k) => n && !s.pieces.includes(k));
   const needExtras = SUSPECTS - N;
-  const tile = (name, attr, badge, state) => `<button type="button" class="tile ${state}" style="--c:${colorOf(name)}" ${attr}="${esc(name)}" aria-pressed="${state !== 'off'}"><span>${esc(name)}</span>${badge ? `<b>${badge}</b>` : ''}</button>`;
+  const tile = (name, attr, badge, state) => `<button type="button" class="tile ${state}" style="--c:${colorOf(name)}" ${attr}="${esc(name)}" aria-pressed="${state !== 'off'}">${art(name, 'avatar')}<span>${esc(name)}</span>${badge ? `<b>${badge}</b>` : ''}</button>`;
   const listEditor = (cat, key, [min, max]) => `<fieldset><legend>${CATEGORY_TITLES[cat]} (${s.deck[key].length})</legend>
     ${s.deck[key].map((n, i) => `<div class="row editrow"><input data-deck="${key}" data-i="${i}" value="${esc(n)}" aria-label="${CATEGORY_SINGULAR[cat]} ${i + 1}"><button type="button" class="icon" data-del="${cat}" data-i="${i}" ${s.deck[key].length <= min ? 'disabled' : ''} aria-label="Rimuovi ${esc(n)}">×</button></div>`).join('')}
     <button type="button" data-add="${cat}" ${s.deck[key].length >= max ? 'disabled' : ''}>＋ Aggiungi</button><p class="muted tiny">Da ${min} a ${max}.</p></fieldset>`;
@@ -725,7 +736,7 @@ function renderSetup() {
     <div class="tiles">${catalog.filter(n => !s.players.includes(n)).map(n => tile(n, 'data-extra', '', extras.includes(n) ? 'on' : 'off')).join('')}</div></div>`}] : []),
     {key: 'own', title: 'Le tue carte', done: N > 0 && s.own.length === s.counts[s.me], html: `  <div class="panel">${step(needExtras > 0 ? 3 : 2, 'Le tue carte', s.own.length === s.counts[s.me])}
     <p class="muted tiny">${N ? 'Sei ' + dot(s.players[s.me]) + esc(s.players[s.me]) + ': ' : ''}seleziona le ${s.counts[s.me] ?? 0} carte che hai in mano (${s.own.length}/${s.counts[s.me] ?? 0}).</p>
-    ${info.cats.map((cat, k) => `<label>${CATEGORY_TITLES[k]}</label><div class="chips grid3">${cat.map(n => { const c = j++; return n ? `<button type="button" class="chip${s.own.includes(c) ? ' active' : ''}" data-own="${c}" aria-pressed="${s.own.includes(c)}">${k === 0 ? dot(n) : icon(n)}${esc(n)}</button>` : ''; }).join('')}</div>`).join('')}
+    ${info.cats.map((cat, k) => `<label>${CATEGORY_TITLES[k]}</label><div class="chips grid3">${cat.map(n => { const c = j++; return n ? `<button type="button" class="chip${s.own.includes(c) ? ' active' : ''}${artSrc(n) ? ' pic' : ''}" data-own="${c}" aria-pressed="${s.own.includes(c)}">${art(n, 'thumb') || (k === 0 ? dot(n) : icon(n))}<span>${esc(n)}</span></button>` : ''; }).join('')}</div>`).join('')}
   </div>`},
     {key: 'other', title: 'Altro', done: false, html: `  <details class="panel"><summary>Armi e stanze</summary>
     <p class="muted tiny">Cambia nomi e numero di armi e stanze se la tua edizione è diversa.</p>
