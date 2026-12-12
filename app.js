@@ -69,6 +69,7 @@ function freeSlot(suspects, pieces) {
   return -1;
 }
 
+let setupStep = 'players';
 let game = defaults(), result = null, tab = 'dashboard', edit = -1, revision = 0, worker = null, setupDraft = null, recordDraft = null, storageOK = true;
 try { const saved = localStorage.getItem(STORAGE_KEY); if (saved) game = migrate(JSON.parse(saved)); } catch (e) {}
 const save = () => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(game)); } catch (e) { storageOK = false; } };
@@ -211,10 +212,19 @@ function leadingRival(r) {
   const lead = active[0];
   return lead ? {...lead, danger: lead.know >= 0.5 || lead.combos <= 2, ahead: lead.combos < r.solutions.length} : null;
 }
+// Checklist before accusing: one line per condition, ticked when it holds.
+function accuseChecks(r, lead) {
+  const n = r.solutions.length, cats = [0, 1, 2].map(k => candidates(r, k));
+  const item = (ok, text, warn = false) => `<li class="${ok ? 'ok' : warn ? 'warn' : 'todo'}">${text}</li>`;
+  return `<ul class="checks">${item(n === 1, n === 1 ? 'C’è un’unica combinazione possibile' : `Restano ${num(n)} combinazioni possibili`)}
+    ${['Colpevole', 'Arma', 'Stanza'].map((t, k) => item(cats[k] === 1, cats[k] === 1 ? `${t}: ${k ? 'certa' : 'certo'}` : `${t}: ${cats[k]} candidat${k ? 'e' : 'i'}`)).join('')}
+    ${item(true, 'Nessuna contraddizione negli eventi')}
+    ${lead ? item(!lead.danger, lead.danger ? `${pl(lead.player)} potrebbe saperla già` : 'Nessun avversario sembra vicino alla soluzione', lead.danger) : ''}</ul>`;
+}
 function accuseAdvice(r, den) {
   const [best, second] = r.solutions, p = best.weight / den, lead = leadingRival(r);
   if (r.solutions.length === 1)
-    return `<div class="panel advice go"><div class="eyebrow">Accusa ora</div><h2 class="yes">${cardList(best.cards)}</h2><p>Soluzione certa: è l'unica combinazione compatibile con gli indizi.</p>${accuseHelp(best.cards, true)}</div>`;
+    return `<div class="panel advice go"><div class="eyebrow">Accusa ora</div><h2 class="yes">${cardList(best.cards)}</h2>${accuseChecks(r, lead)}${accuseHelp(best.cards, true)}</div>`;
   const who = lead ? pl(lead.player) : '';
   const [kind, eyebrow, text] = p >= ACCUSE_SAFE
     ? ['go', 'Puoi accusare', `Sbagli circa una volta su ${Math.max(2, Math.round(1 / (1 - p)))}. ` + (lead?.danger ? `${who} potrebbe già sapere la soluzione: non aspettare.` : 'Nessun avversario sembra vicino: un altro turno può darti la certezza.')]
@@ -224,7 +234,7 @@ function accuseAdvice(r, den) {
       : ['wait', 'Continua a indagare', 'Troppa incertezza: un\'accusa ora sarebbe quasi una scommessa.' + (lead?.danger ? ` Attenzione: ${who} potrebbe essere vicino.` : '')];
   return `<div class="panel advice ${kind}"><div class="row spread nowrap"><div class="eyebrow">${eyebrow}</div><b class="big">${pct(p)}</b></div>
     <h3>${cardList(best.cards)}</h3><div class="bar"><span style="width:${100 * p}%"></span></div>
-    <p class="tiny">${text}</p><p class="muted tiny">Seconda ipotesi: ${cardList(second.cards)} · ${pct(second.weight / den)}${r.weighted ? ' · stime pesate' : ''}</p>${kind === 'wait' ? '' : accuseHelp(best.cards, false)}</div>`;
+    <p class="tiny">${text}</p>${accuseChecks(r, lead)}<p class="muted tiny">Seconda ipotesi: ${cardList(second.cards)} · ${pct(second.weight / den)}${r.weighted ? ' · stime pesate' : ''}</p>${kind === 'wait' ? '' : accuseHelp(best.cards, false)}</div>`;
 }
 // How many envelopes each player can still not exclude: me exactly, opponents estimated from their point of view.
 function rivalsPanel(r) {
@@ -352,7 +362,7 @@ function finishGame(outcome = null) {
   };
   d.showModal();
 }
-function newGame() { game = {...game, turns: [], own: [], rooms: []}; setupDraft = null; recordDraft = null; edit = -1; calculate(); show('setup'); window.scrollTo(0, 0); }
+function newGame() { game = {...game, turns: [], own: [], rooms: []}; setupDraft = null; setupStep = 'players'; recordDraft = null; edit = -1; calculate(); show('setup'); window.scrollTo(0, 0); }
 function archivePanel() {
   const a = loadArchive(), name = (g, p) => (p >= 0 ? g.players[p] : 'nessuno');
   const names = g => [...g.deck.suspects, ...g.deck.weapons, ...g.deck.rooms];
@@ -692,10 +702,11 @@ function renderSetup() {
   const listEditor = (cat, key, [min, max]) => `<fieldset><legend>${CATEGORY_TITLES[cat]} (${s.deck[key].length})</legend>
     ${s.deck[key].map((n, i) => `<div class="row editrow"><input data-deck="${key}" data-i="${i}" value="${esc(n)}" aria-label="${CATEGORY_SINGULAR[cat]} ${i + 1}"><button type="button" class="icon" data-del="${cat}" data-i="${i}" ${s.deck[key].length <= min ? 'disabled' : ''} aria-label="Rimuovi ${esc(n)}">×</button></div>`).join('')}
     <button type="button" data-add="${cat}" ${s.deck[key].length >= max ? 'disabled' : ''}>＋ Aggiungi</button><p class="muted tiny">Da ${min} a ${max}.</p></fieldset>`;
-  const step = (n, title, done) => `<h2><span class="step ${done ? 'done' : ''}">${done ? '✓' : n}</span>${title}</h2>`;
+  const step = (n, title) => `<h2>${title}</h2>`;
   let j = 0;
-  $('setup').innerHTML = `
-  <div class="panel">${step(1, 'Chi gioca', N >= 3)}
+  // One step at a time, like a wizard: Giocatori → Personaggi (when fewer than six play) → Le tue carte → Altro.
+  const steps = [
+    {key: 'players', title: 'Giocatori', done: N >= 3 && dealt === toDeal, html: `  <div class="panel">${step(1, 'Chi gioca', N >= 3)}
     <p class="muted tiny">Tocca le pedine <b>nell'ordine di gioco</b> (chi risponde dopo chi). Tocca di nuovo una pedina per toglierla. Da 3 a 6 giocatori: il numero si controlla al salvataggio.</p>
     <div class="tiles">${catalog.map(n => { const k = s.deck.suspects.indexOf(n), seat = k >= 0 ? s.pieces.indexOf(k) : -1; return tile(n, 'data-player', seat >= 0 ? seat + 1 : '', seat >= 0 ? 'on' : 'off'); }).join('')}</div>
     ${N ? `<label>Ordine di gioco · trascina ⠿ per spostare, tocca “Tu” sulla tua pedina</label><div id="prows">${s.players.map((p, i) => `<div class="prow">
@@ -708,15 +719,15 @@ function renderSetup() {
       <div class="counts">${s.players.map((p, i) => `<label>${dot(p)}${esc(p)}<input type="number" min="0" max="${toDeal}" data-count="${i}" value="${s.counts[i]}"></label>`).join('')}</div>
       ${dealt === toDeal ? '' : '<button type="button" id="autoDeal">Distribuisci automaticamente</button>'}
     </details>
-  </div>
-  ${needExtras > 0 ? `<div class="panel">${step(2, 'Gli altri personaggi', extras.length === needExtras)}
+  </div>`},
+    ...(needExtras > 0 ? [{key: 'extras', title: 'Personaggi', done: extras.length === needExtras, html: `<div class="panel">${step(2, 'Gli altri personaggi', extras.length === needExtras)}
     <p class="muted tiny">Il mazzo ha sempre ${SUSPECTS} personaggi. Scegli i ${needExtras} che non sono giocatori: ${extras.length}/${needExtras}.</p>
-    <div class="tiles">${catalog.filter(n => !s.players.includes(n)).map(n => tile(n, 'data-extra', '', extras.includes(n) ? 'on' : 'off')).join('')}</div></div>` : ''}
-  <div class="panel">${step(needExtras > 0 ? 3 : 2, 'Le tue carte', s.own.length === s.counts[s.me])}
+    <div class="tiles">${catalog.filter(n => !s.players.includes(n)).map(n => tile(n, 'data-extra', '', extras.includes(n) ? 'on' : 'off')).join('')}</div></div>`}] : []),
+    {key: 'own', title: 'Le tue carte', done: N > 0 && s.own.length === s.counts[s.me], html: `  <div class="panel">${step(needExtras > 0 ? 3 : 2, 'Le tue carte', s.own.length === s.counts[s.me])}
     <p class="muted tiny">${N ? 'Sei ' + dot(s.players[s.me]) + esc(s.players[s.me]) + ': ' : ''}seleziona le ${s.counts[s.me] ?? 0} carte che hai in mano (${s.own.length}/${s.counts[s.me] ?? 0}).</p>
     ${info.cats.map((cat, k) => `<label>${CATEGORY_TITLES[k]}</label><div class="chips grid3">${cat.map(n => { const c = j++; return n ? `<button type="button" class="chip${s.own.includes(c) ? ' active' : ''}" data-own="${c}" aria-pressed="${s.own.includes(c)}">${k === 0 ? dot(n) : icon(n)}${esc(n)}</button>` : ''; }).join('')}</div>`).join('')}
-  </div>
-  <details class="panel"><summary>Armi e stanze</summary>
+  </div>`},
+    {key: 'other', title: 'Altro', done: false, html: `  <details class="panel"><summary>Armi e stanze</summary>
     <p class="muted tiny">Cambia nomi e numero di armi e stanze se la tua edizione è diversa.</p>
     ${listEditor(1, 'weapons', LIMITS.weapons)}
     ${listEditor(2, 'rooms', LIMITS.rooms)}
@@ -724,9 +735,17 @@ function renderSetup() {
   </details>
   <details class="panel"><summary>Modello comportamentale (sperimentale)</summary><label><input id="beh" type="checkbox" ${game.behavior ? 'checked' : ''}> Usa pesi comportamentali</label><p class="muted tiny">Le ipotesi che contengono molte carte proprie possono ricevere un peso minore. Nessun peso annulla una distribuzione logicamente possibile. Le ripetizioni identiche contano una volta.</p>${[0, 1, 2, 3].map(i => `<label>${i} carte proprie — peso relativo (0,001–1)</label><input id="w${i}" type="number" min="0.001" max="1" step="0.001" value="${game.weights[i]}">`).join('')}<button id="saveBehavior">Applica modello</button></details>
   ${archivePanel()}
-  <div class="panel"><h2>Nuova partita</h2><p class="muted tiny">Cancella eventi e carte in mano e rimette le sei pedine classiche; armi e stanze restano. Per salvare prima la partita usa “Registra fine partita”.</p><button onclick="resetGame()">Azzera</button></div>`;
+  <div class="panel"><h2>Nuova partita</h2><p class="muted tiny">Cancella eventi e carte in mano e rimette le sei pedine classiche; armi e stanze restano. Per salvare prima la partita usa “Registra fine partita”.</p><button onclick="resetGame()">Azzera</button></div>`},
+  ];
+  let cur = steps.findIndex(x => x.key === setupStep);
+  if (cur < 0) { cur = 0; setupStep = steps[0].key; }
+  const next = steps[cur + 1], prev = steps[cur - 1];
+  $('setup').innerHTML = `<div class="stepper" role="tablist">${steps.map((x, i) => `<button type="button" role="tab" data-step="${x.key}" class="${i === cur ? 'on' : ''}${x.done ? ' done' : ''}" aria-selected="${i === cur}"><span class="num">${x.done ? '✓' : i + 1}</span><span>${x.title}</span></button>`).join('')}</div>
+  ${steps[cur].html}
+  <div class="row stepnav">${prev ? `<button type="button" data-step="${prev.key}">‹ ${prev.title}</button>` : ''}${next ? `<button type="button" class="next" data-step="${next.key}">Avanti: ${next.title} ›</button>` : ''}</div>`;
 
   const root = $('setup'), rerender = () => { const y = window.scrollY; renderSetup(); window.scrollTo(0, y); };
+  root.querySelectorAll('[data-step]').forEach(e => e.onclick = () => { setupStep = e.dataset.step; renderSetup(); window.scrollTo(0, 0); });
   const sync = () => { s.players = s.pieces.map(k => s.deck.suspects[k]); };
   const dropOwn = k => { s.own = s.own.filter(c => c !== k); };
   // Moves the player at seat a to seat b, shifting the others.
@@ -795,7 +814,7 @@ function renderSetup() {
   root.querySelectorAll('[data-deck]').forEach(e => e.onchange = () => { s.deck[e.dataset.deck][+e.dataset.i] = e.value.trim(); rerender(); });
   root.querySelectorAll('[data-add]').forEach(e => e.onclick = () => { deckEdit(s, +e.dataset.add, 'add'); rerender(); });
   root.querySelectorAll('[data-del]').forEach(e => e.onclick = () => { deckEdit(s, +e.dataset.del, 'del', +e.dataset.i); rerender(); });
-  $('classicDeck').onclick = () => {
+  if ($('classicDeck')) $('classicDeck').onclick = () => {
     const o = deckInfo(s).offsets[1];
     s.deck.weapons = CLASSIC_DECK.weapons.slice(); s.deck.rooms = CLASSIC_DECK.rooms.slice();
     s.own = s.own.filter(c => c < o); s.rooms = []; s.counts = dealCounts(N, deckInfo(s).total - 3); rerender();
@@ -814,7 +833,7 @@ function renderSetup() {
     <div class="row nowrap"><button class="primary" id="saveSetup">Salva e inizia</button><button id="cancelSetup">Annulla</button></div>`;
   $('saveSetup').onclick = () => saveSetup(s);
   $('cancelSetup').onclick = () => { setupDraft = null; show('dashboard'); };
-  $('saveBehavior').onclick = () => {
+  if ($('saveBehavior')) $('saveBehavior').onclick = () => {
     const weights = [0, 1, 2, 3].map(i => +$('w' + i).value);
     if (weights.some(x => !(x >= .001 && x <= 1))) return notify('Ogni peso deve essere tra 0,001 e 1.', 'Pesi non validi');
     game.weights = weights; game.behavior = $('beh').checked; setupDraft = null; calculate(); show('dashboard');
@@ -868,7 +887,7 @@ async function undoLast() {
   game.turns.pop(); calculate(); show('dashboard');
 }
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
-  if (b.dataset.tab === 'setup') setupDraft = null;
+  if (b.dataset.tab === 'setup') { setupDraft = null; setupStep = 'players'; }
   if (b.dataset.tab === 'record') { edit = -1; recordDraft = null; }
   show(b.dataset.tab);
 });
